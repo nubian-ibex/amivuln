@@ -182,3 +182,151 @@ pub fn render_restart_report(
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use amivuln_core::{
+        CveReport, KevInfo, Mitigation, PendingReport, RestartItem, RestartReport, RunReport,
+        SourceStatus, Verdict, Version,
+    };
+
+    use super::*;
+    use crate::text::fixtures::report;
+
+    /// An OSC and a CSI sequence (the latter as one C1 character), and a
+    /// carriage return.
+    const H: &str = "\u{1b}]0;owned\u{7}\u{9b}2J\rfake";
+
+    fn version() -> Version {
+        Version::Rpm(format!("1{H}-1").parse().unwrap_or_else(|n| match n {}))
+    }
+
+    /// A report in which every string that comes from outside is hostile.
+    fn hostile() -> RunReport {
+        let mut r = report(false);
+        r.sources[0].status = SourceStatus::Failed(H.into());
+        r.unresolved[0].input = H.into();
+        r.unresolved[0].reason = H.into();
+        let t = &mut r.targets[0];
+        t.input = H.into();
+        t.package.name = H.into();
+        t.package.version = version();
+        for f in &mut t.findings {
+            f.id = format!("CVE-0000-0001{H}");
+            f.vendor_state = Some(H.into());
+            f.kev = Some(KevInfo {
+                added: H.into(),
+                ransomware: false,
+            });
+            f.mitigation = Some(Mitigation {
+                text: H.into(),
+                url: H.into(),
+            });
+            if let Verdict::Affected { fixed_in } = &mut f.verdict {
+                *fixed_in = Some(version());
+            }
+        }
+        let accepted = (t.findings[0].id.clone(), H.to_owned());
+        r.suppressed.extend([accepted]);
+        r
+    }
+
+    /// Newlines end the lines the formats write; nothing else may act.
+    fn assert_printable(what: &str, text: &str) {
+        let bad = text.chars().find(|c| c.is_control() && *c != '\n');
+        assert!(bad.is_none(), "{what} wrote {bad:?}: {text:?}");
+    }
+
+    /// The strings a SARIF reader decodes.
+    fn strings(value: &serde_json::Value, into: &mut String) {
+        match value {
+            serde_json::Value::String(s) => into.push_str(s),
+            serde_json::Value::Array(list) => list.iter().for_each(|v| strings(v, into)),
+            serde_json::Value::Object(map) => map.values().for_each(|v| strings(v, into)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn no_format_for_people_or_code_scanning_writes_a_control_character() {
+        let r = hostile();
+        let options = RenderOptions {
+            color: false,
+            hide_clean: false,
+            explain: true,
+        };
+        for format in [
+            Format::Summary,
+            Format::Detail,
+            Format::Markdown,
+            Format::Csv,
+            Format::Sarif,
+        ] {
+            let mut out = Vec::new();
+            render(&r, format, options, &mut out).unwrap();
+            let mut text = String::from_utf8(out).unwrap();
+            if format == Format::Sarif {
+                let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+                text.clear();
+                strings(&document, &mut text);
+                assert!(text.contains("fake"), "the hostile text is in it");
+            }
+            assert_printable(&format!("{format:?}"), &text);
+        }
+    }
+
+    #[test]
+    fn the_other_reports_write_no_control_character() {
+        let r = hostile();
+        let ids = vec![r.targets[0].findings[0].id.clone(), H.to_owned()];
+        let cve = CveReport {
+            tool_version: r.tool_version.clone(),
+            generated_at: r.generated_at.clone(),
+            host: r.host.clone(),
+            complete: false,
+            sources: r.sources.clone(),
+            suppressed: r.suppressed.clone(),
+            answers: amivuln_core::cve_answers(&ids, &r.targets, |_| false),
+        };
+        let pending = PendingReport {
+            tool_version: r.tool_version.clone(),
+            generated_at: r.generated_at.clone(),
+            host: r.host.clone(),
+            complete: false,
+            sources: r.sources.clone(),
+            suppressed: std::collections::BTreeMap::new(),
+            updates: amivuln_core::pending_updates(&r.targets, &std::collections::BTreeMap::new()),
+            without_fix: 1,
+        };
+        assert!(!pending.updates.is_empty());
+        let restart = RestartReport {
+            tool_version: r.tool_version.clone(),
+            generated_at: r.generated_at.clone(),
+            host: r.host.clone(),
+            inspected: 1,
+            unreadable: 1,
+            items: vec![
+                RestartItem {
+                    unit: Some(H.into()),
+                    pids: vec![1],
+                    comm: H.into(),
+                    exe: Some((H.into(), Some(H.into()))),
+                    libs: vec![(H.into(), Some(H.into()))],
+                },
+                RestartItem {
+                    unit: None,
+                    pids: vec![2],
+                    comm: H.into(),
+                    exe: None,
+                    libs: Vec::new(),
+                },
+            ],
+        };
+        let options = RenderOptions::default();
+        let mut out = Vec::new();
+        render_cve(&cve, options, &mut out).unwrap();
+        render_pending(&pending, options, &mut out).unwrap();
+        render_restart(&restart, options, &mut out).unwrap();
+        assert_printable("cve, pending and restart", &String::from_utf8(out).unwrap());
+    }
+}
