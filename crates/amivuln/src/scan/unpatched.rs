@@ -4,6 +4,8 @@
 //! (ADR-0014) to the packages of the release it describes, and saying when a
 //! RHEL module package has to do without its module builds (ADR-0023).
 
+use std::collections::BTreeMap;
+
 use amivuln_cache::Lookup;
 use amivuln_core::{
     Finding, SourceId, SourceReport, SourceStatus, TargetReport, Verdict, VexStatement, apply_vex,
@@ -241,25 +243,30 @@ pub(super) fn add_unpatched(
         });
         unfixed.dedup_by(|(_, a), (_, b)| a.cve == b.cve);
         let in_module = target.package.in_module();
+        // What the package already says about each CVE: the place of an
+        // unverified finding, or nothing for an answer. Built once, as a kernel
+        // package has thousands of both entries and findings. Each CVE comes up
+        // once below, so what is added needs no entry here.
+        let mut known: BTreeMap<String, Option<usize>> = target
+            .resolved
+            .iter()
+            .map(|f| (f.id.clone(), None))
+            .collect();
+        for (place, f) in target.findings.iter().enumerate() {
+            let unverified = (f.verdict == Verdict::Unverified).then_some(place);
+            let entry = known.entry(f.id.clone()).or_default();
+            *entry = entry.or(unverified);
+        }
         for (plain, u) in unfixed {
             // An unverified CVE is not an answer: Red Hat's statement that the
             // package has no fix replaces it. On a module package only the
             // entry of its stream states that; the plain name is the package
             // outside the module.
-            let unverified = target
-                .findings
-                .iter()
-                .position(|f| f.id == u.cve && f.verdict == Verdict::Unverified)
-                .filter(|_| !(plain && in_module));
-            if unverified.is_none()
-                && target
-                    .findings
-                    .iter()
-                    .chain(&target.resolved)
-                    .any(|f| f.id == u.cve)
-            {
-                continue;
-            }
+            let unverified = match known.get(&u.cve) {
+                None => None,
+                Some(&Some(place)) if !(plain && in_module) => Some(place),
+                Some(_) => continue,
+            };
             let mut verdict = Verdict::Affected { fixed_in: None };
             apply_vex(&mut verdict, vex, &u.cve);
             let mut finding = Finding::new(u.cve.clone(), u.severity, verdict);
@@ -524,6 +531,41 @@ mod tests {
             .map(|f| (f.id.as_str(), f.verdict == Verdict::Unverified))
             .collect();
         assert_eq!(found, [("CVE-2099-0001", false), ("CVE-2099-0002", true)]);
+    }
+
+    #[test]
+    fn a_package_with_thousands_of_cves_is_matched_without_rescanning_them() {
+        // As many as a few kernel packages have between them: looking through
+        // the findings for every entry takes several seconds here.
+        const MANY: usize = 30_000;
+        let id = |i: usize| format!("CVE-2099-{i:06}");
+        let lines: String = (0..MANY)
+            .map(|i| format!("{}\tAffected\tLow\topenssl\n", id(i)))
+            .collect::<Vec<_>>()
+            .concat();
+        let index = UnpatchedIndex::from_reduced(lines.as_bytes()).unwrap();
+        let finding = |i, verdict| Finding::new(id(i), Severity::Low, verdict);
+        let mut report = target("openssl", Ecosystem::Rhel(9), Vec::new());
+        // A third unverified, a third settled, a third new.
+        report.findings = (0..MANY / 3)
+            .map(|i| finding(i, Verdict::Unverified))
+            .collect();
+        report.resolved = (MANY / 3..2 * MANY / 3)
+            .map(|i| finding(i, Verdict::Patched))
+            .collect();
+        let mut reports = vec![report];
+        let started = std::time::Instant::now();
+        add_unpatched(&mut reports, 9, &index, &[]);
+        let took = started.elapsed();
+        assert_eq!(reports[0].findings.len(), 2 * MANY / 3);
+        assert!(
+            reports[0]
+                .findings
+                .iter()
+                .all(|f| f.verdict == Verdict::Affected { fixed_in: None })
+        );
+        assert_eq!(reports[0].resolved.len(), MANY / 3);
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
     }
 
     #[test]
