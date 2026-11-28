@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 amivuln contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The CVEs Red Hat has not fixed (ADR-0014): loading Red Hat's OVAL file and
-//! adding what it says to the packages of the release it describes.
+//! Red Hat's OVAL file: loading it, adding the CVEs it lists as unfixed
+//! (ADR-0014) to the packages of the release it describes, and saying when a
+//! RHEL module package has to do without its module builds (ADR-0023).
 
 use amivuln_cache::Lookup;
 use amivuln_core::{
@@ -56,6 +57,29 @@ pub(super) fn merge_reports(a: SourceReport, b: SourceReport) -> SourceReport {
     worst
 }
 
+/// Whether a RHEL package of `release` belongs to a module, so that its module
+/// fixes need the builds Red Hat's file names.
+pub(super) fn needs_builds(reports: &[TargetReport], release: u16) -> bool {
+    reports.iter().any(|t| {
+        matches!(t.package.ecosystem, Ecosystem::Rhel(_))
+            && release_of(t.package.ecosystem) == Some(release)
+            && t.package.in_module()
+    })
+}
+
+/// The report of a run that has such a package and no module builds: its module
+/// fixes judged nothing, which must not pass as complete.
+pub(super) fn without_builds(mut report: SourceReport) -> SourceReport {
+    const WHY: &str = "the module builds of Red Hat's file are not available, so the module fixes of RHEL packages are unverified and the result is not complete";
+    report.status = match report.status {
+        SourceStatus::Ok | SourceStatus::Stale => SourceStatus::Failed(WHY.to_owned()),
+        SourceStatus::Failed(why) => SourceStatus::Failed(format!("{why}; {WHY}")),
+        SourceStatus::Skipped(why) => SourceStatus::Skipped(format!("{why}; {WHY}")),
+    };
+    report.required = true;
+    report
+}
+
 /// A package of `release` built for a module stream that no input named.
 pub(super) fn stream_unknown(reports: &[TargetReport], release: u16) -> bool {
     reports.iter().any(|t| {
@@ -95,7 +119,10 @@ pub(super) async fn load_unpatched(
         );
         return (None, report(SourceStatus::Skipped(why), Duration::ZERO));
     }
-    let key = format!("redhat-oval-index:{release}");
+    let key = format!("redhat-oval-index:v2:{release}");
+    // What 1.3.1 and earlier cached, under its own key: the unfixed CVEs
+    // without the module builds. Better than nothing when no other answers.
+    let old_key = format!("redhat-oval-index:{release}");
     let cached = f.cache.get(&key, f.now, f.policy).ok();
     let reduced = |body: &[u8]| UnpatchedIndex::from_reduced(body).map_err(|e| e.to_string());
     let from_cache = |e: &amivuln_cache::Entry, status: SourceStatus| {
@@ -114,15 +141,22 @@ pub(super) async fn load_unpatched(
     };
     // As for every other source, the last resort is the installed offline
     // database, which is only open on an offline run.
-    let installed = || match f.offline_db?.get(&key, f.now, f.policy).ok()? {
+    let installed = |key: &str| match f.offline_db?.get(key, f.now, f.policy).ok()? {
         Lookup::Fresh(e) | Lookup::Stale(e) | Lookup::Expired(e) => Some(e),
         Lookup::Miss => None,
     };
+    let old = || match f.cache.get(&old_key, f.now, f.policy).ok()? {
+        Lookup::Fresh(e) => from_cache(&e, SourceStatus::Ok).ok(),
+        Lookup::Stale(e) => from_cache(&e, SourceStatus::Stale).ok(),
+        _ => None,
+    };
+    let stale = |e: amivuln_cache::Entry| from_cache(&e, SourceStatus::Stale).ok();
     let fail = |why: String, c: Option<Lookup>| {
         usable(c)
-            .into_iter()
-            .chain(installed())
-            .find_map(|e| from_cache(&e, SourceStatus::Stale).ok())
+            .and_then(stale)
+            .or_else(|| installed(&key).and_then(stale))
+            .or_else(old)
+            .or_else(|| installed(&old_key).and_then(stale))
             .unwrap_or_else(|| (None, report(SourceStatus::Failed(why), Duration::ZERO)))
     };
     if f.offline {
@@ -206,8 +240,7 @@ pub(super) fn add_unpatched(
             (&a.cve, a_plain, a.state).cmp(&(&b.cve, b_plain, b.state))
         });
         unfixed.dedup_by(|(_, a), (_, b)| a.cve == b.cve);
-        let in_module = target.package.module_stream.is_some()
-            || is_module_build(&target.package.version.to_string());
+        let in_module = target.package.in_module();
         for (plain, u) in unfixed {
             // An unverified CVE is not an answer: Red Hat's statement that the
             // package has no fix replaces it. On a module package only the
@@ -288,7 +321,13 @@ mod tests {
         let cache = amivuln_cache::Cache::in_memory().unwrap();
         let installed = amivuln_cache::Cache::in_memory().unwrap();
         installed
-            .put("redhat-oval-index:9", &index().to_reduced(), None, None, 0)
+            .put(
+                "redhat-oval-index:v2:9",
+                &index().to_reduced(),
+                None,
+                None,
+                0,
+            )
             .unwrap();
         let http =
             amivuln_sources::http::HttpClient::new(amivuln_sources::http::HttpConfig::default())
@@ -306,6 +345,47 @@ mod tests {
         assert_eq!(found, Some(index()));
         assert_eq!(report.status, SourceStatus::Stale);
         assert_eq!(report.age, Duration::from_secs(1000));
+    }
+
+    #[tokio::test]
+    async fn what_an_older_version_cached_still_lists_the_unfixed_cves() {
+        let policy = amivuln_cache::Policy {
+            ttl: 10,
+            stale_max_age: 100,
+        };
+        let cache = amivuln_cache::Cache::in_memory().unwrap();
+        cache
+            .put(
+                "redhat-oval-index:9",
+                b"CVE-2024-0001\tAffected\tImportant\topenssl\n",
+                None,
+                None,
+                0,
+            )
+            .unwrap();
+        let http =
+            amivuln_sources::http::HttpClient::new(amivuln_sources::http::HttpConfig::default())
+                .unwrap();
+        let at = |now| Fetcher {
+            http: &http,
+            cache: &cache,
+            now,
+            policy,
+            offline: true,
+            offline_db: None,
+            nvd_http: None,
+        };
+        for (now, expected) in [(5, SourceStatus::Ok), (50, SourceStatus::Stale)] {
+            let (found, report) = load_unpatched(&at(now), &Config::default(), 9).await;
+            let found = found.unwrap();
+            assert_eq!(found.for_component("openssl").count(), 1);
+            // It has no module builds, which the caller reports.
+            assert!(found.module_builds().is_none());
+            assert_eq!(report.status, expected);
+        }
+        let (found, report) = load_unpatched(&at(500), &Config::default(), 9).await;
+        assert!(found.is_none());
+        assert!(matches!(report.status, SourceStatus::Failed(_)));
     }
 
     #[test]

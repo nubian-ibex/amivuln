@@ -53,3 +53,7 @@ installed from a module got none of them and the result read as complete.
 - A host whose `rpm` does not know the tag cannot judge the module packages of a
   container: the result is incomplete.
 - The disabled unfixed list, and RHEL 10, which has none, stay as before.
+
+## Amendment (2026-11-28, proposed)
+
+ADR-0023 reads the stream of RHEL's module fixes from the same file.

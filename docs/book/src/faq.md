@@ -17,6 +17,12 @@ mirror with `sources.distro.url`. The exit code is 2 on purpose.
 **Why is a package "unverified"?** The distribution has no statement about it.
 It is listed apart and does not fail a build unless you pass `--strict`.
 
+**Why does a module package have so many unverified CVEs?** Advisories are
+published per module stream, and only the fixes of the installed stream judge a
+package. A CVE whose matched fixes are all of other streams is unverified, often
+because the installed build already is the fix of its own stream, which the data
+cannot show. See [Supported distributions](sources.md#supported-distributions).
+
 **My `updates` repository is disabled.** amivuln looks at Fedora's published
 `updates` data regardless of your local repository configuration, so it can
 report an update that your system cannot see yet.

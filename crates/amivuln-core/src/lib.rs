@@ -28,7 +28,9 @@ pub use matching::{
     DistroStatus, EpssInfo, Finding, KevInfo, Mitigation, Severity, Verdict, classify,
     sort_findings,
 };
-pub use package::{Ecosystem, PackageRef, Provenance, UpstreamInfo, Version, is_module_build};
+pub use package::{
+    Ecosystem, PackageRef, Provenance, UpstreamInfo, Version, is_module_build, module_build_id,
+};
 pub use pending::{CveAnswer, CveHit, CveState, PendingUpdate, cve_answers, pending_updates};
 pub use process::{ProcessError, ProcessOutput, ProcessRunner, ProcessStream, Program};
 pub use report::{
