@@ -282,9 +282,13 @@ user_agent_suffix = "team-sre"
 
 `ca_file` adds trusted roots to the built-in ones (PEM, at most 1 MiB).
 `user_agent_suffix` is appended to the `User-Agent` and is the only
-host-specific text that can leave the machine, only when you set it. A proxy
-URL may carry credentials; amivuln never prints it. To use an internal mirror
-instead, set `sources.<name>.url`.
+host-specific text that can leave the machine, only when you set it. To use an
+internal mirror instead, set `sources.<name>.url`.
+
+A proxy or source URL may carry credentials. amivuln sends them to that server
+and hides them, with any query, wherever it shows the URL, `config show`
+included; of a webhook it shows the host alone. A secret written in the path of
+a proxy or source URL is not recognized as one, so keep it out of there.
 
 ## For AI agents: the MCP server
 
@@ -414,6 +418,11 @@ Once installed, a run with `--offline` answers from it and reports those
 sources as `stale`, so an air-gapped host produces the same report shapes with
 exit codes that still respect `--fail-on`. `amivuln db verify` exits 65 when
 an archive is tampered; a regressive `db pull` also exits 65.
+
+Neither the cache keys nor the database hold the credentials or the query of a
+source URL. Versions up to 1.3.1 wrote them there: build such a database again
+with a newer version, and replace the secrets of any that was handed on.
+`amivuln cache clear` removes them from the cache.
 
 Signing is deliberately not built in: generate the project key with the
 `minisign` tool and sign outside amivuln

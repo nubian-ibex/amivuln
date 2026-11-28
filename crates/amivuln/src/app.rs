@@ -22,6 +22,7 @@ use crate::config::{self, Config, parse_duration};
 use crate::notify::maybe_notify;
 use crate::scan::{evaluate, expand_targets, resolve_scope};
 use amivuln_sources::http::{HttpClient, HttpConfig};
+use amivuln_sources::redact;
 
 /// Process environment, injectable for tests.
 #[derive(Debug, Clone, Default)]
@@ -453,7 +454,14 @@ fn config_cmd(
         return ExitCode::Success;
     }
     let _ = writeln!(out, "# source: {source}");
-    match s.config.to_toml() {
+    let shown = s.config.redacted();
+    if shown != s.config {
+        let _ = writeln!(
+            out,
+            "# hidden values: URL credentials and queries, and the webhook path"
+        );
+    }
+    match shown.to_toml() {
         Ok(t) => {
             let _ = out.write_all(t.as_bytes());
             ExitCode::Success
@@ -503,11 +511,16 @@ fn db_cmd(
                     ),
                 );
             }
+            // The database goes to other machines: no secret an earlier version
+            // left in a key, or in the free pages of the file, goes with it.
+            if let Err(e) = Cache::open(&path).and_then(|c| c.forget(redact::key_holds_secret)) {
+                return usage(err, &format!("{}: {e}", path.display()));
+            }
             let manifest =
                 amivuln_cache::offline::pack(&path, output, env!("CARGO_PKG_VERSION"), env.now);
             match manifest {
                 Ok(m) => print_manifest(out, &m, output),
-                Err(e) => return data_or_usage_error(err, &e),
+                Err(e) => return data_or_usage_error(err, &e, output),
             }
         }
         DbAction::Pull {
@@ -543,12 +556,12 @@ fn db_cmd(
                 Ok(v) => v,
                 Err(e) => {
                     cleanup();
-                    return data_or_usage_error(err, &e);
+                    return data_or_usage_error(err, &e, &staged);
                 }
             };
             if let Err(e) = amivuln_cache::offline::install(&dir, &verified, *force) {
                 cleanup();
-                return data_or_usage_error(err, &e);
+                return data_or_usage_error(err, &e, &staged);
             }
             cleanup();
             print_manifest(out, &verified.manifest, &dir.join("db.sqlite"));
@@ -556,7 +569,7 @@ fn db_cmd(
         DbAction::Verify { archive, key, sig } => {
             match amivuln_cache::offline::verify_archive(archive, key.as_deref(), sig.as_deref()) {
                 Ok(v) => print_manifest(out, &v.manifest, archive),
-                Err(e) => return data_or_usage_error(err, &e),
+                Err(e) => return data_or_usage_error(err, &e, archive),
             }
         }
         DbAction::Info { archive } => {
@@ -564,7 +577,7 @@ fn db_cmd(
             // meaningful manifest to print.
             match amivuln_cache::offline::verify_archive(archive, None, None) {
                 Ok(v) => print_manifest(out, &v.manifest, archive),
-                Err(e) => return data_or_usage_error(err, &e),
+                Err(e) => return data_or_usage_error(err, &e, archive),
             }
         }
     }
@@ -589,9 +602,25 @@ fn print_manifest(out: &mut dyn Write, manifest: &amivuln_cache::offline::Manife
     );
 }
 
+/// `given`, a path from the command line, as it may be shown: someone may put a
+/// URL where a file is expected, and its secrets are not repeated.
+fn shown_path(given: &str) -> String {
+    if given.contains("://") {
+        redact::url(given)
+    } else {
+        given.to_owned()
+    }
+}
+
 /// Usage for missing files, data error for integrity failures.
-fn data_or_usage_error(err: &mut dyn Write, e: &amivuln_cache::offline::OfflineError) -> ExitCode {
-    let _ = writeln!(err, "{}", tr_args("error.line", &[("message", e)]));
+fn data_or_usage_error(
+    err: &mut dyn Write,
+    e: &amivuln_cache::offline::OfflineError,
+    archive: &Path,
+) -> ExitCode {
+    let given = archive.display().to_string();
+    let message = e.to_string().replace(&given, &shown_path(&given));
+    let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &message)]));
     match e {
         // A missing input is a usage error; corrupted content is data error.
         amivuln_cache::offline::OfflineError::NotFound(_) => ExitCode::Usage,
@@ -613,7 +642,7 @@ fn fetch_archive(
             let _ = writeln!(
                 err,
                 "{}",
-                tr_args("error.not_exist", &[("path", &path.display())])
+                tr_args("error.not_exist", &[("path", &shown_path(source))])
             );
             return Err(ExitCode::Usage);
         }

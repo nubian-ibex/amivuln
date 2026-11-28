@@ -284,9 +284,14 @@ user_agent_suffix = "team-sre"
 `ca_file` fügt den eingebauten Wurzelzertifikaten weitere vertrauenswürdige
 hinzu (PEM, höchstens 1 MiB). `user_agent_suffix` wird an den `User-Agent`
 angehängt und ist der einzige hostspezifische Text, der den Rechner verlassen
-kann, und nur, wenn Sie ihn setzen. Eine Proxy-URL darf Zugangsdaten enthalten;
-amivuln gibt sie nie aus. Um stattdessen einen internen Mirror zu verwenden,
-setzen Sie `sources.<name>.url`.
+kann, und nur, wenn Sie ihn setzen. Um stattdessen einen internen Mirror zu
+verwenden, setzen Sie `sources.<name>.url`.
+
+Eine Proxy- oder Quell-URL kann Zugangsdaten enthalten. amivuln sendet sie an
+diesen Server und blendet sie, zusammen mit jeder Query, überall aus, wo es die
+URL zeigt, auch bei `config show`; von einem Webhook zeigt es nur den Host. Ein
+Geheimnis im Pfad einer Proxy- oder Quell-URL wird nicht als solches erkannt,
+gehört also nicht dorthin.
 
 ## Für KI-Agenten: der MCP-Server
 
@@ -383,6 +388,12 @@ daraus und meldet diese Quellen als `stale`, sodass ein Host mit Luftspalt
 dieselben Berichtsformen erzeugt, mit Exit-Codes, die weiterhin `--fail-on`
 respektieren. `amivuln db verify` endet mit 65, wenn ein Archiv manipuliert
 ist; ein rückschrittliches `db pull` endet ebenfalls mit 65.
+
+Weder die Cache-Schlüssel noch die Datenbank enthalten die Zugangsdaten oder die
+Query einer Quell-URL. Versionen bis 1.3.1 haben sie dort abgelegt: Erstellen
+Sie eine solche Datenbank mit einer neueren Version neu und tauschen Sie die
+Geheimnisse jeder weitergegebenen Datenbank aus. `amivuln cache clear` entfernt
+sie aus dem Cache.
 
 Signieren ist bewusst nicht eingebaut: Erzeugen Sie den Projektschlüssel mit
 dem Werkzeug `minisign` und signieren Sie außerhalb von amivuln
