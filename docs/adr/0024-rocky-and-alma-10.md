@@ -25,22 +25,25 @@ BaseOS, AppStream and CRB, x86_64):
   9, none of 2142 and 1990 advisories is partial (BaseOS and AppStream).
 - Rocky Linux 10: 905 security advisories in the repositories, 903 of them in
   OSV. In 17 of those OSV lacks CVEs the repository lists.
-- No build that holds its own minor's fix was read as vulnerable, and no case of
-  an earlier minor's fix hiding a later one was seen.
+- Cross-minor masking: no advisory of either ecosystem (1051 and 1074) states two
+  fixes for one package, and OSV returns only the advisories the asked version is
+  below, so an earlier minor's fix does not settle a later one for a package
+  asked by its own version. A Rocky Linux subpackage, whose source is asked from
+  epoch 0 on, needs the rule of ADR-0018's amendment for the same.
 
 Findings with a fix in containers, as (package, CVE) pairs, against `dnf
 updateinfo list --security --with-cve` read from every minor's repositories and
 united. The current repositories alone understate the truth: they list 136 pairs
 on an AlmaLinux 10.0 image where the union lists 486. "Extra" images add `httpd`,
 `nginx`, `bind-utils`, `perl-utils`, `vim` and others from the image's own minor.
-These runs include the epoch fixes of ADR-0018's amendments of 2026-11-28.
+These runs include the fixes of ADR-0018's amendments of 2026-11-28.
 
 | Image | listed by dnf | matched | missed |
 | --- | --- | --- | --- |
 | Rocky Linux 10.0 | 465 | 465 | 0 |
-| Rocky Linux 10.0, extra | 863 | 815 | 48 |
-| Rocky Linux 10.1 | 424 | 420 | 4 |
-| Rocky Linux 10.1, extra | 765 | 718 | 47 |
+| Rocky Linux 10.0, extra | 863 | 821 | 42 |
+| Rocky Linux 10.1 | 424 | 424 | 0 |
+| Rocky Linux 10.1, extra | 765 | 723 | 42 |
 | Rocky Linux 10.3 | 55 | 55 | 0 |
 | Rocky Linux 10.3, extra | 53 | 53 | 0 |
 | AlmaLinux 10.0 | 486 | 390 | 96 |
@@ -53,16 +56,15 @@ These runs include the epoch fixes of ADR-0018's amendments of 2026-11-28.
 - Every AlmaLinux pair missed (96, 388, 71 and 332) belongs to an advisory
   whose OSV list leaves the binary out. `glibc` misses 15 CVEs on 10.0 and shows
   4.
-- The Rocky pairs missed are CVEs OSV leaves out of an advisory (most of them,
-  `httpd`), a CVE of a bugfix advisory OSV does not hold, and pairs where the
-  installed build already holds its own minor's fix.
-- amivuln also reports pairs `dnf` does not list on Rocky Linux (73 to 322 on
-  10.0 and 10.1). On the base images and the 10.1 ones, each has an installed
-  build older than the stated fix; the repositories' `updateinfo` lacks the
-  advisory or the binary, or states an epoch the package does not have.
-- Without the epoch fixes of ADR-0018, Rocky Linux 10.0 extra misses 68 pairs
-  instead of 48, an up to date 10.3 shows 6 wrong `perl` findings, and old
-  `bind` packages show nothing.
+- The 42 Rocky pairs missed on each extra image are `httpd` CVEs: 36 that OSV
+  leaves out of an advisory and 6 of a bugfix advisory OSV does not hold.
+- amivuln also reports pairs `dnf` does not list on Rocky Linux (73 to 325 on
+  10.0 and 10.1). The installed version, or the source's release for a
+  subpackage, is older than the stated fix; the repositories' `updateinfo` lacks
+  the advisory or the binary, or states an epoch the package does not have.
+- Without the epoch fixes of ADR-0018, measured before the amendment on open
+  advisories: Rocky Linux 10.0 extra missed 68 pairs, an up to date 10.3 showed
+  6 wrong `perl` findings, and old `bind` packages showed nothing.
 
 ## Options
 
@@ -104,4 +106,5 @@ unsupported.
   does not notice by itself.
 - Rocky Linux 10 can miss a CVE OSV leaves out of an advisory, and every
   unfixed one.
-- This decision needs the epoch fixes of ADR-0018 to be right on Rocky Linux 10.
+- This decision needs ADR-0018's amendments of 2026-11-28 to be right on Rocky
+  Linux 10.
