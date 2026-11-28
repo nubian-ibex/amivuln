@@ -227,17 +227,15 @@ impl HttpClient {
         })
     }
 
-    /// The endpoint a URL belongs to: scheme plus authority, so the circuit
-    /// breaker and rate limiter treat each mirror as independent.
+    /// The endpoint a URL belongs to: its scheme, host and port, so the circuit
+    /// breaker and rate limiter treat each mirror as independent. It is read by
+    /// the parser that sends the request, and leaves out any credentials: this
+    /// text reaches error messages.
     fn endpoint(url: &str) -> String {
-        url.split_once('/')
-            .filter(|(scheme, _)| scheme.ends_with(':'))
-            .map_or_else(
-                || url.to_owned(),
-                |(scheme, rest)| {
-                    format!("{scheme}//{}", rest.split('/').next().unwrap_or_default())
-                },
-            )
+        match reqwest::Url::parse(url).map(|url| url.origin()) {
+            Ok(origin) if origin.is_tuple() => origin.ascii_serialization(),
+            _ => "invalid URL".to_owned(),
+        }
     }
 
     /// Locks the breakers; a poisoned lock still hands out its contents.
@@ -270,10 +268,12 @@ impl HttpClient {
         url: &str,
         build: impl Fn(&Client) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, HttpError> {
-        if !self.config.allow_insecure && !url.starts_with("https://") {
-            return Err(HttpError::Refused(format!("{url} is not an https URL")));
-        }
         let endpoint = Self::endpoint(url);
+        if !self.config.allow_insecure && !url.starts_with("https://") {
+            return Err(HttpError::Refused(format!(
+                "{endpoint} is not an https URL"
+            )));
+        }
         let policy = self.config.retry;
         let mut attempt: u32 = 0;
         loop {
@@ -738,6 +738,103 @@ mod resilience_tests {
         }
         let r = client.get(&url, &Validators::default()).await;
         assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
+    }
+
+    /// A server that answers every request with `status`.
+    async fn answering(status: u16) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_failing_endpoint_does_not_open_the_circuit_of_another() {
+        // Two ports of one host are two endpoints.
+        let (dead, alive) = (answering(503).await, answering(200).await);
+        let mut config = fast();
+        config.retry.retries = 0;
+        config.breaker.threshold = 1;
+        let client = HttpClient::new(config).unwrap();
+        let dead_url = format!("{}/x", dead.uri());
+        let r = client.get(&dead_url, &Validators::default()).await;
+        assert_eq!(r, Err(HttpError::Server(503)));
+        let r = client
+            .get(&format!("{}/x", alive.uri()), &Validators::default())
+            .await;
+        assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
+        let r = client.get(&dead_url, &Validators::default()).await;
+        assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn the_spacing_is_kept_for_each_endpoint_on_its_own() {
+        let (one, other) = (answering(200).await, answering(200).await);
+        let interval = Duration::from_secs(1);
+        let client = HttpClient::new(HttpConfig {
+            min_interval: Some(interval),
+            ..fast()
+        })
+        .unwrap();
+        let one_url = format!("{}/x", one.uri());
+        let started = Instant::now();
+        client.get(&one_url, &Validators::default()).await.unwrap();
+        client
+            .get(&format!("{}/x", other.uri()), &Validators::default())
+            .await
+            .unwrap();
+        let first_of_each = started.elapsed();
+        assert!(first_of_each < interval / 2, "{first_of_each:?}");
+        // Another path of the same endpoint still waits for its slot.
+        client
+            .get(&format!("{}/y", one.uri()), &Validators::default())
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= interval, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn an_endpoint_is_the_scheme_host_and_port_without_credentials() {
+        for (url, endpoint) in [
+            ("https://api.osv.dev/v1/querybatch", "https://api.osv.dev"),
+            ("https://API.OSV.dev:443/v1/vulns/x", "https://api.osv.dev"),
+            (
+                "https://user:secret@mirror.example:8443/x?token=1#y",
+                "https://mirror.example:8443",
+            ),
+            (
+                "https://user@mirror.example?next=/a@b",
+                "https://mirror.example",
+            ),
+            ("http://[::1]:8080/x", "http://[::1]:8080"),
+            ("user:secret@mirror.example", "invalid URL"),
+            ("not a url with user:secret@", "invalid URL"),
+        ] {
+            assert_eq!(HttpClient::endpoint(url), endpoint, "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_error_repeats_the_credentials_of_a_url() {
+        let server = answering(503).await;
+        let url = format!(
+            "{}/x",
+            server.uri().replace("http://", "http://user:secret@")
+        );
+        let mut config = fast();
+        config.retry.retries = 0;
+        config.breaker.threshold = 1;
+        let client = HttpClient::new(config).unwrap();
+        let first = client.get(&url, &Validators::default()).await.unwrap_err();
+        let open = client.get(&url, &Validators::default()).await.unwrap_err();
+        let strict = HttpClient::new(HttpConfig::default()).unwrap();
+        let refused = strict.get(&url, &Validators::default()).await.unwrap_err();
+        assert_eq!(open, HttpError::CircuitOpen(server.uri()));
+        for error in [first, open, refused] {
+            assert!(!error.to_string().contains("secret"), "{error}");
+        }
     }
 
     #[test]
