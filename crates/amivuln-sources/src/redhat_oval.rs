@@ -32,6 +32,10 @@ pub const MAX_EXPANDED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_DEPTH: usize = 24;
 /// Most entries kept; the real index has under 100,000.
 const MAX_ENTRIES: usize = 2_000_000;
+/// Most modules one `<criteria>` may require; the real data requires one.
+const MAX_MODULES_PER_CRITERIA: usize = 16;
+/// Most module builds under one `<criteria>`; the real data has 17 at most.
+const MAX_BUILDS_PER_CRITERIA: usize = 4096;
 
 /// Why the file could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -127,7 +131,7 @@ impl ModuleBuilds {
 #[derive(Default)]
 struct Criteria {
     alternatives: bool,
-    modules: Vec<String>,
+    modules: BTreeSet<String>,
     builds: BTreeSet<String>,
 }
 
@@ -169,7 +173,7 @@ fn is_stream(text: &str) -> bool {
 impl Criteria {
     /// Reads a `<criterion>`: `Module nodejs:22 is enabled`, or `nodejs is
     /// earlier than 1:22.23.4-2.module+el8.10.0+25285+c731a801`.
-    fn read(&mut self, criterion: &BytesStart<'_>) {
+    fn read(&mut self, criterion: &BytesStart<'_>) -> Result<(), OvalError> {
         let (mut comment, mut negated) = (None, false);
         // The attributes are walked once: the file has millions of criteria.
         for a in criterion.attributes().flatten() {
@@ -180,20 +184,32 @@ impl Criteria {
             }
         }
         let Some(comment) = comment.filter(|_| !negated) else {
-            return;
+            return Ok(());
         };
         if let Some(module) = comment
             .strip_prefix("Module ")
             .and_then(|c| c.strip_suffix(" is enabled"))
         {
             if is_stream(module) {
-                self.modules.push(module.to_owned());
+                self.modules.insert(module.to_owned());
             }
         } else if let Some((_, version)) = comment.split_once(" is earlier than ")
             && let Some(id) = module_build_id(version)
         {
             self.builds.insert(id.to_owned());
         }
+        self.bounded()
+    }
+
+    /// Every module of an element is paired with every build under it, so both
+    /// numbers are limited.
+    fn bounded(&self) -> Result<(), OvalError> {
+        if self.modules.len() > MAX_MODULES_PER_CRITERIA
+            || self.builds.len() > MAX_BUILDS_PER_CRITERIA
+        {
+            return Err(OvalError::Bomb);
+        }
+        Ok(())
     }
 }
 
@@ -293,7 +309,7 @@ impl UnpatchedIndex {
                         }),
                         "criterion" => {
                             if let Some(open) = criteria.last_mut() {
-                                open.read(&e);
+                                open.read(&e)?;
                             }
                         }
                         "resolution" if def.is_some() => {
@@ -310,7 +326,7 @@ impl UnpatchedIndex {
                     if e.local_name().as_ref() == "criterion"
                         && let Some(open) = criteria.last_mut()
                     {
-                        open.read(&e);
+                        open.read(&e)?;
                     }
                 }
                 Event::Text(t) => {
@@ -391,18 +407,18 @@ impl UnpatchedIndex {
         if closed.modules.is_empty() {
             if let Some(parent) = parent {
                 parent.builds.extend(closed.builds);
+                parent.bounded()?;
             }
         } else if !closed.alternatives {
+            // The work counts, not only what is new: a file may say the same
+            // builds again and again.
+            entries += closed.builds.len() * closed.modules.len();
+            if entries > MAX_ENTRIES {
+                return Err(OvalError::Bomb);
+            }
             for id in closed.builds {
                 let streams = self.builds.0.entry(id).or_default();
-                for module in &closed.modules {
-                    if streams.insert(module.clone()) {
-                        entries += 1;
-                    }
-                }
-                if entries > MAX_ENTRIES {
-                    return Err(OvalError::Bomb);
-                }
+                streams.extend(closed.modules.iter().cloned());
             }
         }
         Ok(entries)
@@ -645,6 +661,82 @@ mod tests {
         );
         let index = UnpatchedIndex::parse_xml(xml.as_bytes()).unwrap();
         assert!(index.module_builds().is_none(), "{:?}", index.builds);
+    }
+
+    /// One `<criteria>` with the given criterion comments.
+    fn criteria_of(comments: impl Iterator<Item = String>) -> String {
+        let criteria = comments
+            .map(|c| format!(r#"<criterion comment="{c}"/>"#))
+            .collect::<Vec<_>>()
+            .concat();
+        XML.replace(
+            "</definitions>",
+            &format!(
+                r#"<definition class="patch"><criteria operator="AND">{criteria}</criteria></definition></definitions>"#
+            ),
+        )
+    }
+
+    #[test]
+    fn a_hostile_file_cannot_multiply_the_work_on_module_builds() {
+        let module = |i: usize| format!("Module a:{i} is enabled");
+        let build = |i: usize| format!("a is earlier than 0:1-1.module+el9.0.0+{i}+aa");
+        // A module required over and over is one module.
+        let repeated = criteria_of((0..1000).map(|_| module(1)).chain([build(1)]));
+        let index = UnpatchedIndex::parse_xml(repeated.as_bytes()).unwrap();
+        assert_eq!(index.builds.0["1+aa"].len(), 1);
+        let mut read = Criteria::default();
+        for _ in 0..3 {
+            read.read(&BytesStart::from_content(
+                r#"criterion comment="Module a:1 is enabled""#,
+                9,
+            ))
+            .unwrap();
+        }
+        assert_eq!(read.modules.len(), 1);
+        // Real files require one module and name a handful of builds under it.
+        for hostile in [
+            criteria_of((0..100).map(module)),
+            criteria_of((0..10_000).map(build)),
+        ] {
+            assert!(matches!(
+                UnpatchedIndex::parse_xml(hostile.as_bytes()),
+                Err(OvalError::Bomb)
+            ));
+        }
+        // So do builds handed up to an outer element, where they pile up.
+        let handed_up = XML.replace(
+            "</definitions>",
+            &format!(
+                r#"<definition class="patch"><criteria>{}</criteria></definition></definitions>"#,
+                (0..10_000)
+                    .map(|i| format!(
+                        r#"<criteria><criterion comment="{}"/></criteria>"#,
+                        build(i)
+                    ))
+                    .collect::<Vec<_>>()
+                    .concat()
+            ),
+        );
+        assert!(matches!(
+            UnpatchedIndex::parse_xml(handed_up.as_bytes()),
+            Err(OvalError::Bomb)
+        ));
+    }
+
+    #[test]
+    fn saying_a_module_build_again_still_counts_toward_the_limit() {
+        let closed = || Criteria {
+            modules: ["a:1".to_owned()].into_iter().collect(),
+            builds: BTreeSet::from(["1+aa".to_owned()]),
+            ..Criteria::default()
+        };
+        let mut index = UnpatchedIndex::default();
+        assert_eq!(index.add_builds(closed(), None, 0).unwrap(), 1);
+        assert!(matches!(
+            index.add_builds(closed(), None, MAX_ENTRIES),
+            Err(OvalError::Bomb)
+        ));
     }
 
     #[test]
