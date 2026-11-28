@@ -109,6 +109,13 @@ kernel-core 7.2.15-200.fc44 (Fedora 44)  <- --kernel 7.2.15-200.fc44.x86_64
   Fixed in: 7.3.3-200.fc44  (dnf upgrade kernel-core)
 ```
 
+On Gentoo, where genkernel and hand-built kernels leave an image in `/boot` that
+no package records, the package that installed the source tree of that release is
+checked instead (`/lib/modules/RELEASE/build` or `source`, then
+`/usr/src/linux-RELEASE`). The GLSAs cover no kernel, so the answer there names
+the package and is incomplete (exit 2, ADR-0031); a kernel no package installed
+is unresolved (exit 3).
+
 It is judged by the distribution's data like any package: an upstream version
 is never matched against the kernel's own CVE records, because a distribution
 kernel carries fixes the version number does not show. `--all` still judges
