@@ -18,6 +18,9 @@ request to make sure of it. There is no telemetry and no update check.
 - The Fedora metadata is checked against the SHA-256 in `repomd.xml`, so a
   mirror serving other bytes is rejected.
 - Network access uses HTTPS only, with rustls, and at most three redirects.
+- A request that carries a secret (the NVD API key, the webhook's bearer token,
+  credentials in a URL, or those of a proxy from the environment on a plain http
+  request) is not redirected to another scheme, host or port: it fails instead.
 
 ## Reporting a vulnerability
 

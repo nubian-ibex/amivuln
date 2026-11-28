@@ -488,7 +488,9 @@ correspondance CPE est choisie à la main (`nginx` correspond à `f5:nginx`,
 `curl` à `haxx:curl`) ; un produit que la table ne couvre pas est ignoré. La
 source est facultative (`sources.nvd.required = false` par défaut), donc un
 échec ne rend pas le résultat incomplet. La clé d'API facultative fait passer la
-limite de débit de 5 à 50 requêtes par 30 secondes.
+limite de débit de 5 à 50 requêtes par 30 secondes. La clé n'est envoyée qu'à
+`services.nvd.nist.gov` : quand `url` désigne une autre adresse, même un miroir,
+la clé n'est pas envoyée, et une exécution avec `--flatpak` le signale.
 
 ```toml
 [sources.nvd]

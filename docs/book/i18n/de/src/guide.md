@@ -496,7 +496,9 @@ CPE-Zuordnungstabelle ist kuratiert (`nginx` wird auf `f5:nginx` abgebildet,
 übersprungen. Die Quelle ist optional (`sources.nvd.required = false` ist der
 Standard), ein Ausfall macht das Ergebnis also nicht unvollständig. Der
 optionale API-Schlüssel hebt das Ratenlimit von 5 auf 50 Anfragen pro 30
-Sekunden.
+Sekunden. Der Schlüssel wird nur an
+`services.nvd.nist.gov` gesendet: Nennt `url` eine andere Adresse, auch einen
+Mirror, wird er nicht gesendet, und ein Lauf mit `--flatpak` weist darauf hin.
 
 ```toml
 [sources.nvd]

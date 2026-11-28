@@ -647,7 +647,8 @@ required = true
 
 # NVD 2.0, for products with no distro data (string heuristic targets).
 # The optional API key raises the rate limit from 5 to 50 requests per 30 s;
-# with --flatpak, hundreds of components are asked about.
+# with --flatpak, hundreds of components are asked about. The key goes to
+# services.nvd.nist.gov alone, never to a mirror named in url.
 [sources.nvd]
 enabled = true
 required = false

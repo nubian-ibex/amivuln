@@ -522,7 +522,9 @@ against the NVD 2.0 API by CPE name. The CPE mapping table is curated
 (`nginx` maps to `f5:nginx`, `curl` to `haxx:curl`); a product the table does
 not cover is skipped. The source is optional (`sources.nvd.required = false`
 by default), so a failure does not make the result incomplete. The optional
-API key raises the rate limit from 5 to 50 requests per 30 seconds.
+API key raises the rate limit from 5 to 50 requests per 30 seconds. It is sent
+to `services.nvd.nist.gov` alone: when `url` names another address, a mirror
+included, the key is not sent, and a `--flatpak` run says so.
 
 ```toml
 [sources.nvd]
