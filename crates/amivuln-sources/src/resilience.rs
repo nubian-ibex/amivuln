@@ -135,13 +135,6 @@ impl Breakers {
         self.circuits.remove(endpoint);
     }
 
-    /// Opens the circuit of `endpoint` at `now`, whatever it counted so far.
-    pub fn open(&mut self, endpoint: &str, now: Instant) {
-        let until = now + self.policy.cooldown;
-        self.circuits
-            .insert(endpoint.to_owned(), Circuit::Open { until });
-    }
-
     /// Records a failure of `endpoint` at `now`.
     pub fn failure(&mut self, endpoint: &str, now: Instant) {
         let next = match self.circuits.get(endpoint).copied() {

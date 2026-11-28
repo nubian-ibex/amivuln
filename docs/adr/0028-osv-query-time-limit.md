@@ -49,27 +49,50 @@ Option 4.
 - Connecting is still limited by `general.timeout`, so an unreachable endpoint
   is given up on as fast as before.
 - A query that connects and gets no answer in time is repeated at most once
-  (`network.retries = 0`: not at all). Then the endpoint's circuit opens, the
-  rest of the batches, the per-query fallback and the next pages are not sent,
-  and the cache or the offline database stands in where it can.
+  (`network.retries = 0`: not at all). It then counts as one failed call, like
+  any other.
+- OSV queries have a circuit of their own on their endpoint. Queries that fail
+  never get another request refused, and the reverse.
+- A batch that got no answer is not sent again query by query. Once that leaves
+  an answer the cache and offline database cannot stand in for, no other query
+  of the pass is sent. After any unanswered query, the coverage questions of the
+  pass are answered from the cache alone, so the source stays incomplete where
+  it holds nothing.
+- The advisories named by the answers that did come are fetched.
 - A 5xx, a 429 or a connection failure is retried as before.
 
 The limit is not a setting. A shorter `general.timeout` does not shorten it:
 `config init` writes `timeout = "10s"`, so honoring an explicit value would
 leave those users incomplete.
 
+Rejected: opening the endpoint's circuit at once on an unanswered query (the
+first version of this decision). The advisories are asked for afterwards, from
+the same endpoint, and were all refused: with `fail_on_incomplete = false` a run
+that should have failed showed no finding and exited 0. Counting queries on the
+circuit of the other requests keeps part of that: three unanswered queries would
+still refuse the advisories.
+
 ## Consequences
 
-With the default settings, for one OSV pass of two or more queries:
+Release binaries against local servers that leave chosen requests unanswered,
+default settings unless said otherwise, 2026-11-28:
 
-| endpoint | before | after |
+| endpoint | main | this decision |
 | --- | --- | --- |
-| accepts the request, never answers | about 92 s | about 90 s |
-| the same, one query only | about 61 s | about 90 s |
-| the same, `timeout = "120s"` | about 18 min | about 4 min |
-| does not complete the connection | about 92 s | about 31 s |
+| silent to everything, two or more queries | 91.6 s | 90.2 s |
+| the same, one query only | 61.1 s | 90.3 s |
+| the same, `timeout = "120s"` | about 18 min (computed) | 240 s |
+| does not complete the connection | 91.4 s | 30.5 s |
+| silent, with a silent mirror | 91.4 s | 180.5 s |
+| answers queries, no advisory | 30.8 s | 30.6 s |
+| answers the first batch, then nothing | 91.8 s, no finding | 120.9 s, no finding |
+| next page never answered (`timeout = "2s"`) | 6.6 s, 2 findings | 90.3 s, 2 findings |
+| name question never answered (same) | 13.2 s, 2 findings | 90.3 s, 2 findings |
+| both never answered (same) | 19.7 s, no finding | 90.2 s, 2 findings |
 
-- With `timeout` below 45 s, a silent OSV takes about 90 s to give up on
+- With `timeout` below 45 s, a silent query takes about 90 s to give up on
   (45 s with `retries = 0`), longer than before below 10 s.
+- A mirror waits for its own answer: the first version, and `main`, skipped it
+  because every endpoint of a scheme shared one circuit.
 - A single stalled request is recovered by one repetition, not two.
 - An answer slower than 45 s is still lost unless `general.timeout` is raised.

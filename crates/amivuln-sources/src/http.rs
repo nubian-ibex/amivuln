@@ -273,9 +273,10 @@ impl HttpClient {
     /// are retried; a 4xx is handed to the caller untouched, since the
     /// endpoint answered and the same call would fail the same way.
     ///
-    /// A `query` that connects and gets no answer in time is repeated once at
-    /// most, and then opens the circuit: it has waited as long as several
-    /// failed requests do.
+    /// A `query` counts against a circuit of its own: a server that leaves
+    /// queries unanswered may well answer the rest, and what the answered
+    /// queries named must still be fetched. One that connects and gets no
+    /// answer in time is repeated once at most.
     async fn execute(
         &self,
         url: &str,
@@ -285,14 +286,20 @@ impl HttpClient {
         if !self.config.allow_insecure && !url.starts_with("https://") {
             return Err(HttpError::Refused(format!("{url} is not an https URL")));
         }
-        let endpoint = Self::endpoint(url);
+        let host = Self::endpoint(url);
+        // The name of the circuit this call counts against.
+        let endpoint = if query {
+            format!("{host} queries")
+        } else {
+            host.clone()
+        };
         let policy = self.config.retry;
         let mut attempt: u32 = 0;
         loop {
             if !self.breakers().allow(&endpoint, Instant::now()) {
-                return Err(HttpError::CircuitOpen(endpoint.clone()));
+                return Err(HttpError::CircuitOpen(host));
             }
-            let wait_for_slot = self.limiter().reserve(&endpoint, Instant::now());
+            let wait_for_slot = self.limiter().reserve(&host, Instant::now());
             if wait_for_slot > Duration::ZERO {
                 tokio::time::sleep(wait_for_slot).await;
             }
@@ -334,9 +341,9 @@ impl HttpClient {
                     }
                 }
                 Err(e) => {
-                    let unanswered = query && e.is_timeout() && !e.is_connect();
                     let mut policy = policy;
-                    if unanswered {
+                    // The server would work as long again on the same query.
+                    if query && e.is_timeout() && !e.is_connect() {
                         policy.retries = policy.retries.min(1);
                     }
                     match policy.next(attempt, None, jitter(url, attempt + 1)) {
@@ -345,11 +352,7 @@ impl HttpClient {
                             attempt += 1;
                         }
                         Next::GiveUp => {
-                            if unanswered {
-                                self.breakers().open(&endpoint, Instant::now());
-                            } else {
-                                self.record(&endpoint, false);
-                            }
+                            self.record(&endpoint, false);
                             return Err(map_error(e));
                         }
                     }
@@ -819,22 +822,86 @@ mod resilience_tests {
         assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
     }
 
+    /// A server that leaves every query unanswered and answers every GET with
+    /// `status`.
+    async fn silent_to_queries(status: u16) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// The client of [`queries`] with a query limit short enough to repeat.
+    fn short_queries() -> HttpConfig {
+        HttpConfig {
+            query_timeout: Duration::from_millis(200),
+            ..queries()
+        }
+    }
+
     #[tokio::test]
-    async fn an_unanswered_query_is_repeated_once_then_the_endpoint_is_skipped() {
+    async fn an_unanswered_query_is_repeated_once_and_other_requests_still_go_out() {
         for (retries, sent) in [(0, 1), (2, 2), (10, 2)] {
-            let server = slow(Duration::from_secs(30)).await;
-            let mut config = queries();
-            config.query_timeout = Duration::from_millis(200);
+            let server = silent_to_queries(200).await;
+            let mut config = short_queries();
             config.retry.retries = retries;
             let client = HttpClient::new(config).unwrap();
             let url = format!("{}/x", server.uri());
             let r = client.post_query(&url, "{}").await;
             assert_eq!(r, Err(HttpError::Timeout), "retries {retries}");
-            let r = client.get(&url, &Validators::default()).await;
-            assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
             let got = server.received_requests().await.unwrap().len();
             assert_eq!(got, sent, "retries {retries}");
+            let r = client.get(&url, &Validators::default()).await;
+            assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
         }
+    }
+
+    /// Even enough unanswered queries to open a circuit refuse queries alone.
+    #[tokio::test]
+    async fn queries_that_keep_going_unanswered_are_refused_and_nothing_else() {
+        let server = silent_to_queries(200).await;
+        let mut config = short_queries();
+        config.retry.retries = 0;
+        let threshold = config.breaker.threshold;
+        let client = HttpClient::new(config).unwrap();
+        let url = format!("{}/x", server.uri());
+        for _ in 0..threshold {
+            let r = client.post_query(&url, "{}").await;
+            assert_eq!(r, Err(HttpError::Timeout));
+        }
+        let r = client.post_query(&url, "{}").await;
+        assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
+        let r = client.get(&url, &Validators::default()).await;
+        assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn failing_requests_do_not_refuse_queries() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let mut config = queries();
+        config.breaker.threshold = 1;
+        let client = HttpClient::new(config).unwrap();
+        let url = format!("{}/x", server.uri());
+        let r = client.get(&url, &Validators::default()).await;
+        assert_eq!(r, Err(HttpError::Server(503)));
+        let r = client.get(&url, &Validators::default()).await;
+        assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
+        let r = client.post_query(&url, "{}").await;
+        assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
     }
 
     #[tokio::test]
