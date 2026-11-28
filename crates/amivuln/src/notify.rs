@@ -51,7 +51,7 @@ fn payload(report: &RunReport, violated: bool) -> Value {
     let owned: Vec<amivuln_core::Finding> = findings.iter().map(|f| (*f).clone()).collect();
     let summary_of = amivuln_core::Summary::of(&owned);
     let sc = score(&owned);
-    json!({
+    let mut doc = json!({
         "tool": "amivuln",
         "version": report.tool_version,
         "generated_at": report.generated_at,
@@ -78,7 +78,14 @@ fn payload(report: &RunReport, violated: bool) -> Value {
             "severity": json_severity(f.severity),
             "kev": f.kev.is_some(),
         })).collect::<Vec<_>>(),
-    })
+    });
+    // How many of `low` have unknown severity; absent when none has.
+    if summary_of.unknown > 0
+        && let Some(summary) = doc.get_mut("summary").and_then(Value::as_object_mut)
+    {
+        summary.insert("unknown".to_owned(), summary_of.unknown.into());
+    }
+    doc
 }
 
 /// Sends the notification when configured. Warnings go to `err`; the exit
@@ -241,6 +248,22 @@ mod tests {
         assert!(text.contains("CVE-2026-28356"));
         assert!(!text.contains("/usr/bin"), "no paths in the payload");
         assert!(text.len() < MAX_PAYLOAD_BYTES);
+    }
+
+    #[test]
+    fn unrated_findings_are_counted_beside_the_low_ones() {
+        let mut r = report(true);
+        assert_eq!(payload(&r, false)["summary"].get("unknown"), None);
+        r.targets[0].findings.push(Finding::new(
+            "CVE-2026-0001",
+            Severity::Unknown,
+            Verdict::Affected { fixed_in: None },
+        ));
+        let summary = &payload(&r, false)["summary"];
+        assert_eq!(
+            (&summary["low"], &summary["unknown"]),
+            (&json!(1), &json!(1))
+        );
     }
 
     #[test]

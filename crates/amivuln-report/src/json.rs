@@ -110,6 +110,9 @@ struct JsonSummary {
     high: usize,
     medium: usize,
     low: usize,
+    /// How many of `low` have unknown severity; absent when none has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unknown: Option<usize>,
     kev: usize,
     epss_max: Option<f64>,
     unverified: usize,
@@ -301,6 +304,7 @@ fn target(t: &TargetReport) -> JsonTarget<'_> {
             high: sum.high,
             medium: sum.medium,
             low: sum.low,
+            unknown: (sum.unknown > 0).then_some(sum.unknown),
             kev: sum.kev,
             epss_max: sum.epss_max,
             unverified: sum.unverified,

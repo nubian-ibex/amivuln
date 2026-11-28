@@ -41,10 +41,12 @@ language advisory. When a distribution advisory states no rating, its CVSS 3
 vector is rated (the distribution's vector before NVD's).
 
 Some advisories carry neither, openSUSE's among them. Those findings are
-`unknown` in the JSON, are counted with the low ones in the summary and in the
-host score, and no `--fail-on` severity level can judge them: the run says so
-on stderr (`-q` silences it). Use `--fail-on kev` or `--fail-on-epss` where
-that matters.
+`unknown` in the JSON. The text and Markdown summaries count them apart, as
+`UNKNOWN`, when there is any. The JSON `summary.low` of a target and the one of
+the webhook notification keep counting them, with `summary.unknown` saying how
+many of those they are, and the host score weighs them as low. No `--fail-on`
+severity level can judge them: the run says so on stderr (`-q` silences it).
+Use `--fail-on kev` or `--fail-on-epss` where that matters.
 
 ## Use in CI
 

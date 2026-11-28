@@ -29,8 +29,11 @@ pub struct Summary {
     pub high: usize,
     /// Affected, medium.
     pub medium: usize,
-    /// Affected, low (and unknown severity).
+    /// Affected, low and unknown severity together: what the JSON `low` and
+    /// the host score count.
     pub low: usize,
+    /// How many of [`Self::low`] no data rates.
+    pub unknown: usize,
     /// Affected and in KEV.
     pub kev: usize,
     /// Highest EPSS among affected findings.
@@ -51,7 +54,11 @@ impl Summary {
                         Severity::Critical => s.critical += 1,
                         Severity::High => s.high += 1,
                         Severity::Medium => s.medium += 1,
-                        Severity::Low | Severity::Unknown => s.low += 1,
+                        Severity::Low => s.low += 1,
+                        Severity::Unknown => {
+                            s.low += 1;
+                            s.unknown += 1;
+                        }
                     }
                     if f.kev.is_some() {
                         s.kev += 1;
@@ -65,6 +72,12 @@ impl Summary {
             }
         }
         s
+    }
+
+    /// Affected findings rated low, without the unknown ones.
+    #[must_use]
+    pub fn rated_low(&self) -> usize {
+        self.low.saturating_sub(self.unknown)
     }
 
     /// Total affected findings.
@@ -319,6 +332,7 @@ mod tests {
         ];
         let s = Summary::of(&findings);
         assert_eq!((s.critical, s.high, s.medium, s.low), (1, 1, 0, 1));
+        assert_eq!((s.unknown, s.rated_low()), (1, 0));
         assert_eq!((s.kev, s.unverified, s.affected()), (1, 1, 3));
         assert_eq!(s.epss_max, Some(0.9));
     }

@@ -216,14 +216,18 @@ pub fn render_markdown(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
             md_cell(&t.package.version.to_string()),
             ecosystem_name(t.package.ecosystem)
         )?;
+        let unknown = match sum.unknown {
+            0 => String::new(),
+            n => format!(", {n} unknown"),
+        };
         writeln!(
             out,
-            "Affected: {} ({} critical, {} high, {} medium, {} low); KEV: {}; unverified: {}.",
+            "Affected: {} ({} critical, {} high, {} medium, {} low{unknown}); KEV: {}; unverified: {}.",
             sum.affected(),
             sum.critical,
             sum.high,
             sum.medium,
-            sum.low,
+            sum.rated_low(),
             sum.kev,
             sum.unverified
         )?;

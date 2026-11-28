@@ -297,6 +297,11 @@
               "type": "integer",
               "minimum": 0
             },
+            "unknown": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "How many of low have unknown severity. Absent when none has."
+            },
             "kev": {
               "type": "integer",
               "minimum": 0
