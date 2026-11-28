@@ -314,7 +314,9 @@ result before treating an empty list as clean.
 `amivuln --sbom bom.cdx.json --distro fedora:44 --fail-on high` reads a
 CycloneDX JSON document (any 1.x), checks every component whose purl is an
 `rpm`, `deb`, `apk` or `alpm` package and leaves the host alone. A purl whose
-namespace disagrees with `--distro` is an error. Components that are not OS
+namespace disagrees with `--distro` is an error, and so is one whose `distro`
+qualifier names another release (see [The release a purl
+states](#the-release-a-purl-states)). Components that are not OS
 packages (npm, PyPI, Maven and so on) are not dropped silently: they appear as
 `unresolved` entries, one per purl type with a count, and the run exits with 3.
 To gate only on OS packages, filter the SBOM first, for example with
@@ -358,6 +360,27 @@ On Rocky Linux, with `pkg:rpm/almalinux` or `pkg:rpm/redhat` on the others:
 ```bash
 rpm -qa --qf 'pkg:rpm/rocky/%{NAME}@%{VERSION}-%{RELEASE}?epoch=%{EPOCHNUM}&upstream=%{SOURCERPM}&modularitylabel=%{MODULARITYLABEL}\n' > list.txt
 ```
+
+### The release a purl states
+
+Syft and Trivy write the release of the scanned system on every purl
+(`distro=debian-12.0`, `distro=redhat-9.6`, `distro=3.20.10`). amivuln compares
+it with the release the package would be judged as, which is `--distro` or,
+without it, the host's:
+
+- Another distribution or release is refused, for a list or an SBOM as a whole
+  (exit 64) and for a purl given as a target as unresolved (exit 3). The major
+  release is compared on Debian, Fedora, RHEL, Rocky Linux and AlmaLinux, with
+  the minor too on RHEL 10 and later when `--distro` names one; major and minor
+  on Ubuntu, Alpine and openSUSE Leap. Arch Linux, Gentoo and openSUSE
+  Tumbleweed are rolling. Codenames (`bookworm`, `jammy`) are read.
+- A value that names no release to compare with (`distro=debian`, which Syft
+  writes on Debian testing and unstable, `forky/sid`, `fedora-rawhide`) is
+  judged as asked and listed as an `unresolved` entry (exit 3), because nothing
+  confirms the release.
+- A purl without the qualifier states nothing, and is judged as asked. So are
+  `name@version` lines and the documents amivuln itself writes: pass the
+  `--distro` of the system they come from.
 
 ## Resilient networks
 
