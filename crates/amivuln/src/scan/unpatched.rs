@@ -112,11 +112,18 @@ pub(super) async fn load_unpatched(
         Some(Lookup::Stale(e)) => Some(e),
         _ => None,
     };
-    let fail = |why: String, c: Option<Lookup>| match usable(c)
-        .map(|e| from_cache(&e, SourceStatus::Stale))
-    {
-        Some(Ok(found)) => found,
-        _ => (None, report(SourceStatus::Failed(why), Duration::ZERO)),
+    // As for every other source, the last resort is the installed offline
+    // database, which is only open on an offline run.
+    let installed = || match f.offline_db?.get(&key, f.now, f.policy).ok()? {
+        Lookup::Fresh(e) | Lookup::Stale(e) | Lookup::Expired(e) => Some(e),
+        Lookup::Miss => None,
+    };
+    let fail = |why: String, c: Option<Lookup>| {
+        usable(c)
+            .into_iter()
+            .chain(installed())
+            .find_map(|e| from_cache(&e, SourceStatus::Stale).ok())
+            .unwrap_or_else(|| (None, report(SourceStatus::Failed(why), Duration::ZERO)))
     };
     if f.offline {
         return fail(
@@ -270,6 +277,35 @@ mod tests {
             resolved: Vec::new(),
             running_kernel: false,
         }
+    }
+
+    #[tokio::test]
+    async fn offline_the_installed_database_answers_for_the_unfixed_list() {
+        let policy = amivuln_cache::Policy {
+            ttl: 1,
+            stale_max_age: 1,
+        };
+        let cache = amivuln_cache::Cache::in_memory().unwrap();
+        let installed = amivuln_cache::Cache::in_memory().unwrap();
+        installed
+            .put("redhat-oval-index:9", &index().to_reduced(), None, None, 0)
+            .unwrap();
+        let http =
+            amivuln_sources::http::HttpClient::new(amivuln_sources::http::HttpConfig::default())
+                .unwrap();
+        let fetcher = Fetcher {
+            http: &http,
+            cache: &cache,
+            now: 1000,
+            policy,
+            offline: true,
+            offline_db: Some(&installed),
+            nvd_http: None,
+        };
+        let (found, report) = load_unpatched(&fetcher, &Config::default(), 9).await;
+        assert_eq!(found, Some(index()));
+        assert_eq!(report.status, SourceStatus::Stale);
+        assert_eq!(report.age, Duration::from_secs(1000));
     }
 
     #[test]
