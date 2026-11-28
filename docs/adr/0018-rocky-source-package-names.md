@@ -1,6 +1,6 @@
 # ADR-0018: Rocky Linux advisories are also read by source package
 
-- Status: Accepted (2026-11-26), amended the same day: ADR-0019 reads the source a purl or SBOM states, and the module rule covers RHEL and AlmaLinux. Amendment of 2026-11-28 (subpackage epochs): Proposed
+- Status: Accepted (2026-11-26), amended the same day: ADR-0019 reads the source a purl or SBOM states, and the module rule covers RHEL and AlmaLinux. Amendments of 2026-11-28 (subpackage epochs, cut epochs): Proposed
 - Date: 2026-11-26
 
 ## Context
@@ -122,3 +122,25 @@ Linux 9 image). A source that raised its epoch while its version went down
 within one major release would read an older subpackage as patched; ADR-0018
 already accepted this for subpackages with a version of their own, and no case
 is known.
+
+## Amendment (2026-11-28, second, Proposed): cut epochs
+
+Rocky Linux's errata, and OSV's Rocky Linux data with them, keep only the last
+digit of a two-digit epoch: `bind` and `bind9.16` (32) are written with 2,
+`aspell` and `dhcp` (12) with 2, `libpcap` and `tcpdump` (14) with 4,
+`qemu-kvm` (17 and 18) with 7 and 8, on releases 8, 9 and 10. Compared as
+written, every old build of them reads as patched, and `dnf updateinfo` lists
+nothing for them either. On a Rocky Linux 9.3 image with the 9.3 `bind`,
+`libpcap` and `tcpdump`, amivuln 1.3.1 showed no finding with a fix for them.
+
+Decision: on Rocky Linux, when the installed epoch has two or more digits, OSV
+is also asked with the last digit alone, and a fix written with that digit is
+read as having the installed epoch. After it the same image shows 32 findings
+with a fix for each `bind` package, 2 for `libpcap` and 1 for `tcpdump`; up to
+date Rocky Linux 8 and 9 images show none.
+
+Consequences: a fix that really carries the last digit as its epoch (a package
+whose epoch went from 2 to 32 within a release) is compared by version and
+release, which can only report more. None is known. The rule is moot, and can
+be removed, once Rocky Linux publishes the whole epoch. Reporting it to Rocky
+Linux is left to the maintainer.

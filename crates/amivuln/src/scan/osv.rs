@@ -154,6 +154,16 @@ fn questions<'a>(pkg: &'a amivuln_core::PackageRef, version: &str) -> Vec<(&'a s
             .map_or_else(|| version.to_owned(), |vr| format!("0:{vr}"));
         asked.push((source, at));
     }
+    // Rocky Linux's errata cut a two-digit epoch to its last digit, and OSV
+    // matches the version itself: the written form is asked too.
+    let cut: Vec<_> = asked
+        .iter()
+        .filter_map(|(name, at)| {
+            let (_, written) = crate::pipeline::rocky_cut_epoch(pkg.ecosystem, at)?;
+            Some((*name, written))
+        })
+        .collect();
+    asked.extend(cut);
     asked
 }
 
@@ -706,6 +716,37 @@ mod tests {
         );
         let alma = package(Ecosystem::Alma(8), "lvm2", None);
         assert_eq!(questions(&alma, "8:1.02.181-15.el8"), [binary]);
+    }
+
+    /// OSV matches versions itself, and `32:` is above every fix Rocky Linux
+    /// writes with `2:`, so the cut epoch is asked too.
+    #[test]
+    fn a_two_digit_rocky_epoch_is_also_asked_by_its_last_digit() {
+        let package = |ecosystem| PackageRef {
+            module_stream: None,
+            ecosystem,
+            name: "bind".into(),
+            source_name: Some("bind".into()),
+            source_vr: None,
+            version: amivuln_core::Version::Rpm(
+                "32:9.16.23-14.el9".parse().unwrap_or_else(|n| match n {}),
+            ),
+            arch: None,
+            upstream: None,
+            slot: None,
+            provenance: amivuln_core::Provenance::PackageDb,
+        };
+        assert_eq!(
+            questions(&package(Ecosystem::Rocky(9)), "32:9.16.23-14.el9"),
+            [
+                ("bind", "32:9.16.23-14.el9".to_owned()),
+                ("bind", "2:9.16.23-14.el9".to_owned())
+            ]
+        );
+        assert_eq!(
+            questions(&package(Ecosystem::Alma(9)), "32:9.16.23-14.el9"),
+            [("bind", "32:9.16.23-14.el9".to_owned())]
+        );
     }
 
     /// Fetches against an empty offline cache, so every document fails fast.

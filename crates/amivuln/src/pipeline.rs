@@ -309,6 +309,35 @@ pub fn osv_assess(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Asse
     assessment
 }
 
+/// How Rocky Linux's errata write an rpm version whose epoch has two or more
+/// digits: only the last one is kept (`bind` has epoch 32 and its fixes say 2,
+/// `libpcap` 14 and 4), on releases 8, 9 and 10. Returns the whole epoch and the
+/// version as the errata would write it (ADR-0018).
+pub(crate) fn rocky_cut_epoch(eco: Ecosystem, version: &str) -> Option<(&str, String)> {
+    let (epoch, rest) = version.split_once(':')?;
+    if !matches!(eco, Ecosystem::Rocky(_))
+        || epoch.len() < 2
+        || !epoch.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let last = epoch.get(epoch.len() - 1..)?;
+    Some((epoch, format!("{last}:{rest}")))
+}
+
+/// `fix` with the epoch of `pkg` where the errata cut it: compared as written,
+/// every old build would read as patched.
+fn restore_epoch(pkg: &PackageRef, fix: &str) -> String {
+    let installed = pkg.version.to_string();
+    let Some((epoch, written)) = rocky_cut_epoch(pkg.ecosystem, &installed) else {
+        return fix.to_owned();
+    };
+    match (written.split_once(':'), fix.split_once(':')) {
+        (Some((cut, _)), Some((stated, rest))) if cut == stated => format!("{epoch}:{rest}"),
+        _ => fix.to_owned(),
+    }
+}
+
 /// The verdict of a Rocky Linux subpackage for a CVE filed under the source
 /// name alone: the fix compares against the source's release. The epoch is left
 /// out of both, as the source's is not known and the subpackage's may differ
@@ -347,7 +376,7 @@ fn source_release_verdict(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<
         }
     }
     lowest.map(|(_, fix)| Verdict::Affected {
-        fixed_in: Some(rpm(fix)),
+        fixed_in: Some(rpm(&restore_epoch(pkg, fix))),
     })
 }
 
@@ -402,7 +431,11 @@ fn another_world(pkg: &PackageRef, fix: &Version) -> bool {
 fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Verdict {
     let installed = pkg.advisory_version();
     let parse = |fix: &str| match &pkg.version {
-        Version::Rpm(_) => Version::Rpm(fix.parse().unwrap_or_else(|never| match never {})),
+        Version::Rpm(_) => Version::Rpm(
+            restore_epoch(pkg, fix)
+                .parse()
+                .unwrap_or_else(|never| match never {}),
+        ),
         Version::Apk(_) => Version::Apk(fix.parse().unwrap_or_else(|never| match never {})),
         _ => Version::Deb(fix.parse().unwrap_or_else(|never| match never {})),
     };
@@ -1069,6 +1102,50 @@ mod tests {
         };
         assert_eq!(osv_findings(&mod_ssl("5.el9"), &osv, &no_vex()).len(), 1);
         assert_eq!(osv_findings(&mod_ssl("8.el9"), &osv, &no_vex()), []);
+    }
+
+    #[test]
+    fn a_rocky_fix_with_a_cut_epoch_still_judges_the_package() {
+        // `bind` has epoch 32 and Rocky Linux's errata write 2.
+        let osv = advisory(
+            "Rocky Linux:9",
+            &[
+                ("bind", "2:9.16.23-18.el9_4.1"),
+                ("bind-libs", "2:9.16.23-18.el9_4.1"),
+            ],
+        );
+        let package = |ecosystem, name: &str, version: &str| PackageRef {
+            ecosystem,
+            source_name: Some("bind".into()),
+            source_vr: (name != "bind").then(|| version.split_once(':').unwrap().1.to_owned()),
+            ..rhel_pkg(name, version)
+        };
+        for name in ["bind", "bind-libs"] {
+            let old = package(Ecosystem::Rocky(9), name, "32:9.16.23-14.el9_3.4");
+            assert_eq!(
+                osv_findings(&old, &osv, &no_vex())
+                    .iter()
+                    .map(|f| f.verdict.clone())
+                    .collect::<Vec<_>>(),
+                [Verdict::Affected {
+                    fixed_in: Some(Version::Rpm(
+                        "32:9.16.23-18.el9_4.1"
+                            .parse()
+                            .unwrap_or_else(|n| match n {})
+                    ))
+                }],
+                "{name}"
+            );
+            let new = package(Ecosystem::Rocky(9), name, "32:9.16.23-18.el9_4.1");
+            assert_eq!(osv_findings(&new, &osv, &no_vex()), [], "{name}");
+        }
+        // An epoch that is not the last digit is a real, older one.
+        let later = package(Ecosystem::Rocky(9), "bind", "33:9.16.23-14.el9_3.4");
+        assert_eq!(osv_findings(&later, &osv, &no_vex()), []);
+        // Only Rocky Linux's errata cut it.
+        let alma = package(Ecosystem::Alma(9), "bind", "32:9.16.23-14.el9_3.4");
+        let osv = advisory("AlmaLinux:9", &[("bind", "2:9.16.23-18.el9_4.1")]);
+        assert_eq!(osv_findings(&alma, &osv, &no_vex()), []);
     }
 
     #[test]
