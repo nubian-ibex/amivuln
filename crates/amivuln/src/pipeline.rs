@@ -338,6 +338,59 @@ fn restore_epoch(pkg: &PackageRef, fix: &str) -> String {
     }
 }
 
+/// Whether the package already holds a fix one advisory names for it: its own
+/// when the advisory names it, otherwise its source's, compared by release.
+fn holds_a_fix(pkg: &PackageRef, source_vr: &str, fixes: &[(String, String)]) -> bool {
+    let rpm = |text: &str| Version::Rpm(text.parse().unwrap_or_else(|never| match never {}));
+    let named = |wanted: &str| {
+        fixes
+            .iter()
+            .filter(|(name, _)| name == wanted)
+            .map(|(_, fix)| restore_epoch(pkg, fix))
+            .filter(|fix| !another_world(pkg, &rpm(fix)))
+            .collect::<Vec<_>>()
+    };
+    let at_or_above = |installed: &Version, fix: &str| {
+        matches!(
+            installed.compare(&rpm(fix)),
+            Some(Ordering::Greater | Ordering::Equal)
+        )
+    };
+    let own = named(&pkg.name);
+    if !own.is_empty() {
+        return own.iter().any(|fix| at_or_above(&pkg.version, fix));
+    }
+    let source = pkg.source_name.as_deref().map(named).unwrap_or_default();
+    let installed = rpm(source_vr);
+    source.is_empty()
+        || source.iter().any(|fix| {
+            at_or_above(
+                &installed,
+                fix.split_once(':').map_or(fix, |(_, rest)| rest),
+            )
+        })
+}
+
+/// The fixes a CVE is judged by. A Rocky Linux subpackage's source is asked
+/// from epoch 0 on, so advisories the build already satisfies come back too,
+/// which OSV leaves out when it is asked for the installed version itself.
+/// While another advisory is still open for the build, only the open ones
+/// count: an earlier minor's fix says nothing about a later one (ADR-0018).
+fn fixes_to_judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Vec<(String, String)> {
+    if let (Ecosystem::Rocky(_), Some(source_vr)) = (pkg.ecosystem, &pkg.source_vr) {
+        let open: Vec<_> = osv
+            .fixes_by_advisory(cve)
+            .filter(|fixes| !holds_a_fix(pkg, source_vr, fixes))
+            .flatten()
+            .cloned()
+            .collect();
+        if !open.is_empty() {
+            return open;
+        }
+    }
+    osv.fixes_for(cve)
+}
+
 /// The verdict of a Rocky Linux subpackage for a CVE filed under the source
 /// name alone: the fix compares against the source's release. The epoch is left
 /// out of both, as the source's is not known and the subpackage's may differ
@@ -348,7 +401,7 @@ fn source_release_verdict(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<
     else {
         return None;
     };
-    let mut fixes = osv.fixes_for(cve);
+    let mut fixes = fixes_to_judge(pkg, osv, cve);
     let rpm = |text: &str| Version::Rpm(text.parse().unwrap_or_else(|never| match never {}));
     let source_fixes = fixes.iter().filter(|(name, _)| name == source).count();
     fixes.retain(|(_, fix)| !another_world(pkg, &rpm(fix)));
@@ -444,7 +497,7 @@ fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Verdict {
     let own_version = matches!(pkg.ecosystem, Ecosystem::Rocky(_)) && pkg.source_vr.is_some();
     // Nor does any rpm once a fix names it: the source's lower epoch (`httpd`
     // beside `mod_ssl`) would read an old build as patched.
-    let published = osv.fixes_for(cve);
+    let published = fixes_to_judge(pkg, osv, cve);
     let by_source = matches!(pkg.version, Version::Rpm(_))
         && !own_version
         && !published.iter().any(|(name, _)| *name == pkg.name);
@@ -1146,6 +1199,42 @@ mod tests {
         let alma = package(Ecosystem::Alma(9), "bind", "32:9.16.23-14.el9_3.4");
         let osv = advisory("AlmaLinux:9", &[("bind", "2:9.16.23-18.el9_4.1")]);
         assert_eq!(osv_findings(&alma, &osv, &no_vex()), []);
+    }
+
+    /// A subpackage's source is asked from epoch 0 on, so advisories the build
+    /// already satisfies come back too. An earlier minor's fix in one of them
+    /// must not settle a CVE another advisory keeps open, as OSV would not
+    /// return it for the source package itself.
+    #[test]
+    fn a_satisfied_advisory_does_not_settle_a_rocky_subpackage() {
+        for name in ["vim", "vim-minimal"] {
+            let advisories = ["2:9.1.083-5.el10_0.1", "2:9.1.083-6.el10_1.1"]
+                .map(|fix| advisory("Rocky Linux:10", &[(name, fix), ("vim", fix)]));
+            let osv = OsvData::from_entries(advisories.iter().flat_map(OsvData::entries).collect());
+            let package = |release: &str| PackageRef {
+                ecosystem: Ecosystem::Rocky(10),
+                source_name: Some("vim".into()),
+                source_vr: Some(format!("9.1.083-{release}")),
+                ..rhel_pkg("vim-minimal", &format!("2:9.1.083-{release}"))
+            };
+            let found = osv_findings(&package("5.el10_0.1"), &osv, &no_vex());
+            assert_eq!(
+                found.iter().map(|f| f.verdict.clone()).collect::<Vec<_>>(),
+                [Verdict::Affected {
+                    fixed_in: Some(Version::Rpm(
+                        "2:9.1.083-6.el10_1.1"
+                            .parse()
+                            .unwrap_or_else(|n| match n {})
+                    ))
+                }],
+                "{name}"
+            );
+            assert_eq!(
+                osv_findings(&package("6.el10_1.1"), &osv, &no_vex()),
+                [],
+                "{name}"
+            );
+        }
     }
 
     #[test]

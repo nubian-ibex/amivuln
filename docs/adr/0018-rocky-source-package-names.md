@@ -109,6 +109,13 @@ Decision:
   filed under the source alone is compared by release, without epochs.
 - A Rocky Linux subpackage whose source is named without its release is
   incomplete, like one without a source.
+- Asking the source from epoch 0 on also brings advisories the build already
+  satisfies, which OSV leaves out when asked for the installed version. While
+  another advisory is open for the build, only the open ones count: otherwise
+  an earlier minor's fix settles a CVE a later advisory keeps open (`vim` on
+  Rocky Linux 10.1). A CVE whose every advisory is satisfied reads as patched,
+  and Red Hat's unfixed entry for it is then not added (three `openssl-libs`
+  CVEs fixed in an up to date Rocky Linux 8, which read as unfixed before).
 
 Measured with a fix, against `dnf updateinfo` in the same container: Rocky
 Linux 9.3 with `mod_ssl` went from 50 missing pairs to 6, all
