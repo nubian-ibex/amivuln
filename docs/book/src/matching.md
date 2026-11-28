@@ -36,8 +36,10 @@ verdict.
   vulnerable, a rebuild of it too, and a newer one *unverified*.
 - **Debian, Ubuntu, Alpine, openSUSE, Red Hat, Rocky, `AlmaLinux`, Go modules and Rust
   crates.** OSV serialises advisories per ecosystem; the fixed versions that
-  name the package decide. When several advisories fix one CVE (Red Hat
-  issues one per minor stream), installed at or above any of them is patched.
+  name the package decide. On RPM a fix that names the package wins over one
+  filed under its source, whose epoch may differ. When several advisories fix
+  one CVE (Red Hat issues one per minor stream), installed at or above any of
+  them is patched.
   A record OSV matched to the installed version but that lists no fix at all
   is an open issue: affected, with no version to move to (Debian and Ubuntu
   have such records; Alpine and Red Hat only list advisories that shipped a
