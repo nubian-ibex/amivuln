@@ -52,6 +52,22 @@ const DEBIAN: Table = &[
     until(12, 2028, 6, 30),
     until(13, 2030, 6, 30),
 ];
+// Interim releases: the day distro-info-data states. A newer one keeps the
+// nine-month estimate of `interim_support_ended`.
+const UBUNTU_INTERIM: Table = &[
+    until(2010, 2021, 7, 22),
+    until(2104, 2022, 1, 20),
+    until(2110, 2022, 7, 14),
+    until(2210, 2023, 7, 20),
+    until(2304, 2024, 1, 25),
+    until(2310, 2024, 7, 11),
+    until(2410, 2025, 7, 10),
+    until(2504, 2026, 1, 15),
+    until(2510, 2026, 7, 9),
+    until(2610, 2027, 7, 15),
+    until(2704, 2028, 1, 20),
+];
+
 // Standard security maintenance of the LTS releases; Ubuntu Pro is not read.
 const UBUNTU_LTS: Table = &[
     until(1404, 2019, 4, 25),
@@ -117,6 +133,11 @@ impl Ecosystem {
             Self::Debian(v) => (DEBIAN, v),
             Self::Ubuntu(v) => {
                 if !(v % 100 == 4 && (v / 100).is_multiple_of(2)) {
+                    // The day the release ended, where the table has it: whole
+                    // months kept an ended release complete for weeks.
+                    if let Some((_, last)) = UBUNTU_INTERIM.iter().find(|(known, _)| *known == v) {
+                        return (today > *last).then_some(PastSupport::Since(*last));
+                    }
                     return self
                         .interim_support_ended(today.year, today.month)
                         .then_some(PastSupport::Interim);
@@ -163,6 +184,28 @@ mod tests {
     };
 
     #[test]
+    fn an_interim_release_keeps_the_nine_month_estimate_only_when_newer() {
+        // In the table: the day decides.
+        assert_eq!(
+            Ecosystem::Ubuntu(2610).past_support(day(2026, 11, 28)),
+            None
+        );
+        assert_eq!(
+            Ecosystem::Ubuntu(2610).past_support(day(2027, 7, 16)),
+            Some(PastSupport::Since(day(2027, 7, 15)))
+        );
+        // Newer than the table: the estimate stays.
+        assert_eq!(
+            Ecosystem::Ubuntu(2810).past_support(day(2026, 11, 28)),
+            None
+        );
+        assert_eq!(
+            Ecosystem::Ubuntu(2810).past_support(day(2029, 8, 1)),
+            Some(PastSupport::Interim)
+        );
+    }
+
+    #[test]
     fn a_release_ends_the_day_after_its_last_covered_one() {
         for (eco, last, next) in [
             (Ecosystem::Debian(11), day(2026, 8, 31), day(2026, 9, 1)),
@@ -173,6 +216,11 @@ mod tests {
             (Ecosystem::Rhel(8), day(2029, 5, 31), day(2029, 6, 1)),
             (Ecosystem::Rhel(1002), day(2035, 5, 31), day(2035, 6, 1)),
             (Ecosystem::Rocky(9), day(2032, 5, 31), day(2032, 6, 1)),
+            // Interim Ubuntu releases end on their own day (distro-info-data),
+            // not at the end of the month.
+            (Ecosystem::Ubuntu(2504), day(2026, 1, 15), day(2026, 1, 16)),
+            (Ecosystem::Ubuntu(2510), day(2026, 7, 9), day(2026, 7, 10)),
+            (Ecosystem::Ubuntu(2410), day(2025, 7, 10), day(2025, 7, 11)),
             (Ecosystem::Alma(8), day(2029, 5, 31), day(2029, 6, 1)),
         ] {
             assert_eq!(eco.past_support(last), None, "{eco:?}");
@@ -233,13 +281,16 @@ mod tests {
     }
 
     #[test]
-    fn an_interim_ubuntu_release_keeps_its_nine_month_rule() {
-        assert_eq!(Ecosystem::Ubuntu(2504).past_support(day(2026, 1, 31)), None);
+    fn an_interim_ubuntu_release_ends_on_its_own_day() {
+        // The day distro-info-data states, not the end of the month: 25.04
+        // was covered until 2026-01-15.
+        assert_eq!(Ecosystem::Ubuntu(2504).past_support(day(2026, 1, 15)), None);
         assert_eq!(
-            Ecosystem::Ubuntu(2504).past_support(day(2026, 2, 1)),
-            Some(PastSupport::Interim)
+            Ecosystem::Ubuntu(2504).past_support(day(2026, 1, 16)),
+            Some(PastSupport::Since(day(2026, 1, 15)))
         );
-        // An interim older than every LTS date is judged the same way.
+        // An interim older than every date in the table is judged by the
+        // nine-month estimate.
         assert_eq!(
             Ecosystem::Ubuntu(1310).past_support(day(2026, 1, 1)),
             Some(PastSupport::Interim)
@@ -248,7 +299,15 @@ mod tests {
 
     #[test]
     fn every_table_is_ordered_by_release() {
-        for table in [FEDORA, DEBIAN, UBUNTU_LTS, ALPINE, LEAP, ENTERPRISE] {
+        for table in [
+            FEDORA,
+            DEBIAN,
+            UBUNTU_INTERIM,
+            UBUNTU_LTS,
+            ALPINE,
+            LEAP,
+            ENTERPRISE,
+        ] {
             assert!(table.windows(2).all(|w| w[0].0 < w[1].0), "{table:?}");
         }
     }

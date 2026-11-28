@@ -1169,7 +1169,7 @@ mod tests {
                 detail_of(&ev, SourceId::Osv),
                 "Debian 11 is past its support (last day 2026-08-31), so newer security fixes may be missing and the result is not complete; extended support data (Debian ELTS) is not read. \
                  Debian 6 is past its support (older than every release amivuln has a date for), so newer security fixes may be missing and the result is not complete; extended support data (Debian ELTS) is not read. \
-                 Ubuntu 25.04 is past its support (an interim release gets nine months), so newer security fixes may be missing and the result is not complete",
+                 Ubuntu 25.04 is past its support (last day 2026-01-15), so newer security fixes may be missing and the result is not complete; extended support data (Ubuntu Pro, ESM) is not read",
                 "{host:?}"
             );
         }
