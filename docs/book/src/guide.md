@@ -366,10 +366,10 @@ again on each mirror in `fallback`, in the order written, before it counts as
 failed. Every failing call is retried with exponential backoff and jitter
 (`retries`, default 2, at most 10); a `Retry-After` the server sends is honored
 inside the retry budget. An endpoint that fails repeatedly trips a per-endpoint
-circuit breaker and is skipped for the remainder of a run (`cooldown`, 30 s by
-default), so a dead mirror does not stall the scan. A slow host can be slowed
-down deliberately with `min_interval`, which spaces requests to the same host
-(for example `"100ms"`).
+circuit breaker and is skipped until the cooldown ends (`cooldown`, 30 s by
+default), when a single request tries it again, so a dead mirror does not stall
+the scan. A slow host can be slowed down deliberately with `min_interval`, which
+spaces requests to the same host (for example `"100ms"`).
 
 The fallback order is: primary endpoint, then mirrors, then the cache, then
 the installed offline database (see the offline database section), then failure. `sources` in

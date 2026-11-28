@@ -274,11 +274,17 @@ impl HttpClient {
             return Err(HttpError::Refused(format!("{url} is not an https URL")));
         }
         let endpoint = Self::endpoint(url);
-        let policy = self.config.retry;
+        let mut policy = self.config.retry;
         let mut attempt: u32 = 0;
         loop {
             if !self.breakers().allow(&endpoint, Instant::now()) {
                 return Err(HttpError::CircuitOpen(endpoint.clone()));
+            }
+            // Still tripped although allowed: this is the trial after a
+            // cooldown. A retry would be refused before the outcome was
+            // recorded, leaving the circuit half-open for good.
+            if self.breakers().is_tripped(&endpoint) {
+                policy.retries = 0;
             }
             let wait_for_slot = self.limiter().reserve(&endpoint, Instant::now());
             if wait_for_slot > Duration::ZERO {
@@ -738,6 +744,44 @@ mod resilience_tests {
         }
         let r = client.get(&url, &Validators::default()).await;
         assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_trial_reopens_the_circuit_until_the_next_cooldown() {
+        let server = MockServer::start().await;
+        // The first call spends its three attempts, the first trial fails too,
+        // and then the endpoint is back.
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(4)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let cooldown = Duration::from_millis(50);
+        let client = HttpClient::new(HttpConfig {
+            breaker: crate::resilience::BreakerPolicy {
+                threshold: 1,
+                cooldown,
+            },
+            ..fast()
+        })
+        .unwrap();
+        let url = format!("{}/x", server.uri());
+        let first = client.get(&url, &Validators::default()).await;
+        assert_eq!(first, Err(HttpError::Server(503)));
+        tokio::time::sleep(cooldown * 2).await;
+        let trial = client.get(&url, &Validators::default()).await;
+        tokio::time::sleep(cooldown * 2).await;
+        let next = client.get(&url, &Validators::default()).await;
+        assert!(
+            trial == Err(HttpError::Server(503)) && matches!(next, Ok(Response::Fresh { .. })),
+            "trial: {trial:?}, next: {next:?}"
+        );
+        // One request for the trial, not a retry budget.
+        assert_eq!(server.received_requests().await.unwrap().len(), 5);
     }
 
     #[test]
