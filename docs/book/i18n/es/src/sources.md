@@ -71,7 +71,7 @@ Cómo se identifica un destino, y qué pueden y qué no pueden mostrar los datos
 - **Fedora.** El host se lee mediante `rpm`. Datos: `updateinfo`. Una CVE sin corrección publicada no es visible.
 - **Arch Linux.** El host se lee mediante `pacman`. Datos: el Arch Security Tracker, que también lista paquetes vulnerables sin corrección.
 - **Red Hat Enterprise Linux 8, 9 y 10.** El host se lee mediante `rpm`; los contenedores UBI funcionan. Datos: el ecosistema Red Hat de OSV, más las CVE sin corregir del archivo OVAL de Red Hat en RHEL 8 y 9 (vea más arriba); RHEL 10 sigue siendo una cota inferior.
-- **Rocky Linux y AlmaLinux 8 y 9.** El host se lee mediante `rpm`. Datos: OSV; solo son visibles las CVE que publicaron una corrección.
+- **Rocky Linux y AlmaLinux 8, 9 y 10.** El host se lee mediante `rpm`. Datos: OSV; solo son visibles las CVE que publicaron una corrección. Un resultado de AlmaLinux 10 siempre está incompleto (código de salida 2), porque sus avisos omiten paquetes binarios.
 - **Debian y Ubuntu (LTS).** El host se lee de `/var/lib/dpkg` (no se ejecuta nada); también funcionan contenedores, listas de `--packages-from`, SBOM y `name@version`. Datos: OSV, que también lista problemas abiertos (informados como afectados sin versión corregida).
 - **openSUSE Leap 15.x y 16.0, y Tumbleweed.** El host se lee mediante
   `rpm`, y los contenedores funcionan. Datos: OSV, indexado por el paquete

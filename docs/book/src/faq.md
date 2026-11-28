@@ -12,7 +12,10 @@ negative* issue if the data does have the record.
 
 **The result says INCOMPLETE.** A required source was unreachable and there
 was no cached copy within `stale_max_age`. Retry, check the network, or use a
-mirror with `sources.distro.url`. The exit code is 2 on purpose.
+mirror with `sources.distro.url`. The exit code is 2 on purpose. The detail of
+the source says when the cause is the data itself: AlmaLinux 10 is always
+incomplete, because its advisories leave binary packages out (see
+[Data sources](sources.md#supported-distributions)).
 
 **Why is a package "unverified"?** The distribution has no statement about it.
 It is listed apart and does not fail a build unless you pass `--strict`.
