@@ -3565,6 +3565,33 @@ async fn a_cve_without_an_ubuntu_record_or_priority_stays_unknown() {
     }
 }
 
+/// Offline, a record OSV has none of is an answer too: complete, still
+/// unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_absent_ubuntu_record_is_remembered_offline() {
+    let (_server, home) = noticed_ubuntu(ResponseTemplate::new(404)).await;
+    let (code, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+    let mut cmd = Command::cargo_bin("amivuln").unwrap();
+    cmd.env_clear()
+        .env("HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env("PATH", "/nonexistent")
+        .arg("--config")
+        .arg(home.path().join("cfg.toml"))
+        .arg("--offline")
+        .args(["--distro", "ubuntu:98.10", "openssl@1.0-1", "-f", "json"]);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ubuntu_cve_record_that_cannot_be_read_is_never_complete() {
     for record in [

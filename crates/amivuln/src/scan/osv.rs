@@ -316,8 +316,12 @@ async fn rate_ubuntu_findings(
     (status, age)
 }
 
+/// The body cached for a record OSV has none of. No record looks like it.
+const ABSENT_RECORD: &[u8] = b"{\"amivuln\":\"no Ubuntu record\"}";
+
 /// The priority of one CVE's Ubuntu record, with the status and age of the
-/// document. No record at all is an answer, not a failure.
+/// document. No record at all is an answer, not a failure, and is remembered,
+/// so an offline run with the same cache stays complete.
 async fn fetch_ubuntu_priority(
     f: &Fetcher<'_>,
     base: &str,
@@ -326,12 +330,16 @@ async fn fetch_ubuntu_priority(
     let Some(id) = amivuln_sources::osv::ubuntu_record_id(cve) else {
         return Ok((None, SourceStatus::Ok, Duration::ZERO));
     };
+    let key = format!("osv-advisory:{id}");
     let url = format!("{base}/v1/vulns/{id}");
-    match fetch_cached_body(&f.ctx(), &format!("osv-advisory:{id}"), &url, None).await {
+    match fetch_cached_body(&f.ctx(), &key, &url, None).await {
+        Ok(doc) if doc.body == ABSENT_RECORD => Ok((None, doc.status, doc.age)),
         Ok(doc) => amivuln_sources::osv::ubuntu_priority(&doc.body, cve)
             .map(|rating| (rating, doc.status, doc.age))
             .map_err(|e| e.to_string()),
         Err(FetchError::Unavailable(HttpError::Status(404))) => {
+            // A cache write that fails only costs the next run a request.
+            let _ = f.cache.put(&key, ABSENT_RECORD, None, None, f.now);
             Ok((None, SourceStatus::Ok, Duration::ZERO))
         }
         Err(e) => Err(describe(&e)),
