@@ -28,7 +28,7 @@ use amivuln_sources::kev::Kev;
 use amivuln_sources::osv::OsvData;
 use amivuln_sources::resilience::{BreakerPolicy, RetryPolicy};
 
-use crate::app::{Env, Settings, cache_path, cpu_arch};
+use crate::app::{Env, Settings, cache_path, cpu_arch, say};
 use crate::cli::{Cli, Global};
 use crate::config::Config;
 use crate::pipeline::{
@@ -579,14 +579,14 @@ pub(crate) fn evaluate(
     err: &mut dyn Write,
 ) -> Result<Evaluated, ExitCode> {
     let internal = |err: &mut dyn Write, msg: String| {
-        let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &msg)]));
+        say(err, &tr_args("error.line", &[("message", &msg)]));
         ExitCode::Internal
     };
 
     let cache = open_cache(&cli.global, s, env, err)
         .map_err(|e| internal(err, format!("cannot create a cache: {e}")))?;
     let config = http_config(s).map_err(|e| {
-        let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &e)]));
+        say(err, &tr_args("error.line", &[("message", &e)]));
         ExitCode::Usage
     })?;
     let config_for_nvd = config.clone();
@@ -603,7 +603,7 @@ pub(crate) fn evaluate(
             Ok(db) => db,
             Err(e) => {
                 if !cli.global.quiet {
-                    let _ = writeln!(err, "{}", tr_args("warning.offline_db", &[("error", &e)]));
+                    say(err, &tr_args("warning.offline_db", &[("error", &e)]));
                 }
                 None
             }
@@ -612,7 +612,7 @@ pub(crate) fn evaluate(
         None
     };
     let nvd_http = nvd_client(s, config_for_nvd).map_err(|e| {
-        let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &e)]));
+        say(err, &tr_args("error.line", &[("message", &e)]));
         ExitCode::Usage
     })?;
     let fetcher = Fetcher {
@@ -643,7 +643,7 @@ fn open_cache(g: &Global, s: &Settings, env: &Env, err: &mut dyn Write) -> Resul
         if let Some(why) = why
             && !g.quiet
         {
-            let _ = writeln!(err, "{}", tr_args("warning.memory_cache", &[("why", &why)]));
+            say(err, &tr_args("warning.memory_cache", &[("why", &why)]));
         }
         Cache::in_memory().map_err(|e| e.to_string())
     };
