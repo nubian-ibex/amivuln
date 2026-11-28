@@ -333,6 +333,17 @@ disjoncteur par point d'accès et est ignoré pour le reste d'une exécution
 l'analyse. Un hôte lent peut être ralenti volontairement avec `min_interval`,
 qui espace les requêtes vers le même hôte (par exemple `"100ms"`).
 
+`[general] timeout` (`10s` par défaut) limite chaque requête et le temps de
+connexion. La requête OSV (`/v1/querybatch`) attend la réponse au moins 45 s,
+car OSV travaille jusqu'à environ 20 s sur un seul paquet source : `linux`
+d'Ubuntu prend à peu près ce temps. Un `timeout` plus long s'applique aussi à la
+requête ; un plus court ne raccourcit pas cette attente. Une requête sans réponse
+à temps est répétée au plus une fois (aucune avec `retries = 0`) ; ensuite plus
+rien n'est envoyé à ce point d'accès jusqu'à la fin du `cooldown`, et le cache ou
+la base hors ligne répond quand c'est possible. Avec les valeurs par défaut, un
+point d'accès qui accepte la connexion et reste muet est abandonné après environ
+90 s, et un qui ne se connecte pas après environ 30 s.
+
 L'ordre de repli est : point d'accès principal, puis miroirs, puis le cache,
 puis la base hors ligne installée (voir la section sur la base hors ligne), puis
 l'échec. `sources` dans chaque sortie dit lesquels ont répondu, leur âge, et si

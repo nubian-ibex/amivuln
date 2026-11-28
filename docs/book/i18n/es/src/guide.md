@@ -330,6 +330,17 @@ defecto), de modo que un espejo caído no detiene el análisis. Un host lento
 puede ralentizarse a propósito con `min_interval`, que espacia las solicitudes
 al mismo host (por ejemplo `"100ms"`).
 
+`[general] timeout` (por defecto `10s`) limita cada solicitud y el tiempo para
+conectar. La consulta a OSV (`/v1/querybatch`) espera la respuesta al menos
+45 s, porque OSV trabaja hasta unos 20 s en un solo paquete fuente: `linux` de
+Ubuntu tarda más o menos eso. Un `timeout` mayor también se aplica a la
+consulta; uno menor no acorta esa espera. Una consulta sin respuesta a tiempo se
+repite como máximo una vez (ninguna con `retries = 0`); después no se envía nada
+más a ese endpoint hasta que termina el `cooldown`, y la caché o la base de
+datos sin conexión responde donde puede. Con los valores por defecto, un
+endpoint que conecta y no contesta se abandona tras unos 90 s, y uno que no
+conecta, tras unos 30 s.
+
 El orden de respaldo es: endpoint principal, luego los espejos, luego la caché,
 luego la base de datos sin conexión instalada (vea la sección de la base de
 datos sin conexión) y, por último, el fallo. `sources` en toda salida dice cuál

@@ -338,6 +338,17 @@ einen Circuit Breaker pro Endpunkt aus und wird für den Rest eines Laufs
 nicht aufhält. Ein langsamer Host kann mit `min_interval` bewusst gebremst
 werden, das Anfragen an denselben Host staffelt (zum Beispiel `"100ms"`).
 
+`[general] timeout` (Standard `10s`) begrenzt jede Anfrage und die Dauer des
+Verbindungsaufbaus. Die OSV-Abfrage (`/v1/querybatch`) wartet mindestens 45 s auf
+die Antwort, weil OSV bis zu etwa 20 s an einem einzigen Quellpaket arbeitet:
+`linux` von Ubuntu braucht ungefähr so lange. Ein längerer `timeout` gilt auch
+für die Abfrage; ein kürzerer verkürzt diese Wartezeit nicht. Eine Abfrage ohne
+rechtzeitige Antwort wird höchstens einmal wiederholt (gar nicht mit
+`retries = 0`); danach wird bis zum Ende des `cooldown` nichts mehr an diesen
+Endpunkt gesendet, und der Cache oder die Offline-Datenbank antwortet, wo es
+geht. Mit den Standardwerten wird ein Endpunkt, der die Verbindung annimmt und
+schweigt, nach etwa 90 s aufgegeben, einer ohne Verbindung nach etwa 30 s.
+
 Die Reihenfolge der Ausweichstufen ist: primärer Endpunkt, dann Mirrors, dann
 der Cache, dann die installierte Offline-Datenbank (siehe den Abschnitt zur
 Offline-Datenbank), dann Fehlschlag. `sources` in jeder Ausgabe sagt, welche

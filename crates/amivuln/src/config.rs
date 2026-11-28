@@ -67,7 +67,8 @@ pub struct General {
     pub cache_ttl: String,
     /// How old a cached response may be when the network fails, for example `72h`.
     pub stale_max_age: String,
-    /// Per-request timeout, for example `10s`.
+    /// Per-request timeout, for example `10s`. An OSV query waits at least
+    /// 45 s for its answer (ADR-0028).
     pub timeout: String,
     /// Run `--version` on files no package owns, inside a Landlock and
     /// seccomp sandbox, and read the banners it prints. Off by default.
@@ -594,7 +595,7 @@ offline = false
 # cache_dir = \"~/.cache/amivuln\"
 cache_ttl = \"6h\"        # a cached response younger than this is used without asking the network
 stale_max_age = \"72h\"   # when the network fails, a response up to this old is still used (reported as stale)
-timeout = \"10s\"
+timeout = \"10s\"           # per request, and to connect; an OSV query waits at least 45 s for its answer
 exec_version_probe = false  # run `--version` on unowned files in a Landlock + seccomp sandbox
 
 [output]

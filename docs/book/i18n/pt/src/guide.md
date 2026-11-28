@@ -322,6 +322,16 @@ verificação. Um host lento pode ser desacelerado de propósito com
 `min_interval`, que espaça as requisições ao mesmo host (por exemplo
 `"100ms"`).
 
+`[general] timeout` (padrão `10s`) limita cada requisição e o tempo para
+conectar. A consulta ao OSV (`/v1/querybatch`) espera a resposta por pelo menos
+45 s, porque o OSV trabalha até cerca de 20 s em um único pacote-fonte: o
+`linux` do Ubuntu leva mais ou menos isso. Um `timeout` maior vale também para a
+consulta; um menor não encurta essa espera. Uma consulta sem resposta a tempo é
+repetida no máximo uma vez (nenhuma com `retries = 0`); depois disso nada mais é
+enviado a esse endpoint até o fim do `cooldown`, e o cache ou o banco offline
+responde onde puder. Com os padrões, um endpoint que conecta e fica em silêncio
+é abandonado após cerca de 90 s, e um que não conecta, após cerca de 30 s.
+
 A ordem de fallback é: endpoint primário, depois espelhos, depois o cache,
 depois o banco offline instalado (veja a seção sobre o banco offline) e, por
 fim, a falha. `sources` em toda saída diz qual deles respondeu, a sua idade e se

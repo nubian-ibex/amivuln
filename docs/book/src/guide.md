@@ -371,6 +371,17 @@ default), so a dead mirror does not stall the scan. A slow host can be slowed
 down deliberately with `min_interval`, which spaces requests to the same host
 (for example `"100ms"`).
 
+`[general] timeout` (default `10s`) limits each request, and how long
+connecting takes. The OSV query (`/v1/querybatch`) waits at least 45 s for its
+answer, because OSV works up to about 20 s on one source package: Ubuntu's
+`linux` takes about that long. A longer `timeout` applies to the query too; a
+shorter one does not shorten that wait. A query that gets no answer in time is
+repeated once at most (not at all with `retries = 0`); then nothing more is sent
+to that endpoint until the cooldown ends, and the cache or the offline database
+answers where it can. With the defaults, an endpoint that connects and stays
+silent is given up on after about 90 s, and one that does not connect after
+about 30 s.
+
 The fallback order is: primary endpoint, then mirrors, then the cache, then
 the installed offline database (see the offline database section), then failure. `sources` in
 every output says which of them answered, their age, and whether the result is

@@ -19,6 +19,7 @@
 ## Options
 
 - `-f, --format` : `summary`, `detail`, `json`, `sarif`, `markdown`, `csv`, `prometheus`, `cyclonedx` ou `openvex`
+- `[general] timeout = "10s"` : limite de chaque requête et de la connexion ; une requête OSV attend la réponse au moins 45 s (voir le guide)
 - `[network] retries = 2` : tentatives par appel en échec ; `cooldown = "30s"` : pause du disjoncteur ; `min_interval` : espacement facultatif par hôte
 - `--output FILE` : écrit le résultat dans FILE au lieu de stdout ; le fichier est remplacé de façon atomique par un renommage
 - `--fail-on` : `none`, `low`, `medium`, `high`, `critical` ou `kev`

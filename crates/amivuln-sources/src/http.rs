@@ -90,8 +90,12 @@ impl core::fmt::Debug for ApiKey {
 /// Client configuration.
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
-    /// Per-request timeout.
+    /// Per-request timeout, and the limit to connect for every request.
     pub timeout: Duration,
+    /// The least time one attempt of [`HttpClient::post_query`] waits for its
+    /// answer; `timeout` applies when it is longer. OSV works up to about 20 s
+    /// on one query before it answers (ADR-0028).
+    pub query_timeout: Duration,
     /// Maximum accepted body size in bytes.
     pub max_body: usize,
     /// Accept plain `http://` URLs. Only for tests against a local mock server.
@@ -119,6 +123,7 @@ impl Default for HttpConfig {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(10),
+            query_timeout: Duration::from_secs(45),
             max_body: 32 * 1024 * 1024,
             allow_insecure: false,
             proxy: None,
@@ -179,6 +184,8 @@ impl HttpClient {
         let mut builder = Client::builder()
             .user_agent(agent)
             .timeout(config.timeout)
+            // A query waits longer for its answer, not for an unreachable host.
+            .connect_timeout(config.timeout)
             .redirect(redirect::Policy::limited(3))
             // The first URL is checked in `execute`; this also stops a redirect
             // from an https URL to plain http, which `Policy::limited` follows.
@@ -265,9 +272,14 @@ impl HttpClient {
     /// policy (honoring `Retry-After`) and the per-host spacing. 5xx and 429
     /// are retried; a 4xx is handed to the caller untouched, since the
     /// endpoint answered and the same call would fail the same way.
+    ///
+    /// A `query` that connects and gets no answer in time is repeated once at
+    /// most, and then opens the circuit: it has waited as long as several
+    /// failed requests do.
     async fn execute(
         &self,
         url: &str,
+        query: bool,
         build: impl Fn(&Client) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, HttpError> {
         if !self.config.allow_insecure && !url.starts_with("https://") {
@@ -321,27 +333,49 @@ impl HttpClient {
                         }
                     }
                 }
-                Err(e) => match policy.next(attempt, None, jitter(url, attempt + 1)) {
-                    Next::Wait(wait) => {
-                        tokio::time::sleep(wait).await;
-                        attempt += 1;
+                Err(e) => {
+                    let unanswered = query && e.is_timeout() && !e.is_connect();
+                    let mut policy = policy;
+                    if unanswered {
+                        policy.retries = policy.retries.min(1);
                     }
-                    Next::GiveUp => {
-                        self.record(&endpoint, false);
-                        return Err(map_error(e));
+                    match policy.next(attempt, None, jitter(url, attempt + 1)) {
+                        Next::Wait(wait) => {
+                            tokio::time::sleep(wait).await;
+                            attempt += 1;
+                        }
+                        Next::GiveUp => {
+                            if unanswered {
+                                self.breakers().open(&endpoint, Instant::now());
+                            } else {
+                                self.record(&endpoint, false);
+                            }
+                            return Err(map_error(e));
+                        }
                     }
-                },
+                }
             }
         }
     }
 
-    /// POST `body` as `application/json` to `url`.
+    /// POST a query document as `application/json` to `url`. The answer is
+    /// waited for at least [`HttpConfig::query_timeout`].
     ///
     /// # Errors
     ///
     /// See [`HttpError`].
-    pub async fn post(&self, url: &str, body: &str) -> Result<Response, HttpError> {
-        self.post_bearer(url, body, None).await
+    pub async fn post_query(&self, url: &str, body: &str) -> Result<Response, HttpError> {
+        let limit = self.config.timeout.max(self.config.query_timeout);
+        let response = self
+            .execute(url, true, |client| {
+                client
+                    .post(url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .timeout(limit)
+                    .body(body.to_owned())
+            })
+            .await?;
+        Self::finish(response, self.config.max_body).await
     }
 
     /// POST `body` as `application/json`, optionally with a bearer token.
@@ -356,7 +390,7 @@ impl HttpClient {
         bearer: Option<&str>,
     ) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, |client| {
+            .execute(url, false, |client| {
                 let req = client
                     .post(url)
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -379,7 +413,7 @@ impl HttpClient {
     /// back to cached data.
     pub async fn get(&self, url: &str, validators: &Validators) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, |client| {
+            .execute(url, false, |client| {
                 let mut req = client.get(url);
                 if let Some(etag) = &validators.etag {
                     req = req.header(IF_NONE_MATCH, etag);
@@ -399,7 +433,7 @@ impl HttpClient {
     ///
     /// See [`HttpError`]. Bodies above 4 GiB are refused.
     pub async fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, HttpError> {
-        let response = self.execute(url, |client| client.get(url)).await?;
+        let response = self.execute(url, false, |client| client.get(url)).await?;
         if !response.status().is_success() {
             return Err(HttpError::Status(response.status().as_u16()));
         }
@@ -738,6 +772,101 @@ mod resilience_tests {
         }
         let r = client.get(&url, &Validators::default()).await;
         assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
+    }
+
+    /// Short limits: a request gets 100 ms and a query 1 s.
+    fn queries() -> HttpConfig {
+        HttpConfig {
+            timeout: Duration::from_millis(100),
+            query_timeout: Duration::from_secs(1),
+            ..fast()
+        }
+    }
+
+    /// A server that answers every request after `delay`.
+    async fn slow(delay: Duration) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_delay(delay))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn only_a_query_waits_longer_than_the_request_timeout() {
+        let server = slow(Duration::from_millis(300)).await;
+        let client = HttpClient::new(queries()).unwrap();
+        let url = format!("{}/x", server.uri());
+        let r = client.post_query(&url, "{}").await;
+        assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
+        let r = client.get(&url, &Validators::default()).await;
+        assert_eq!(r, Err(HttpError::Timeout));
+    }
+
+    #[tokio::test]
+    async fn a_longer_request_timeout_applies_to_a_query() {
+        let server = slow(Duration::from_millis(300)).await;
+        let client = HttpClient::new(HttpConfig {
+            timeout: Duration::from_secs(1),
+            query_timeout: Duration::from_millis(50),
+            ..fast()
+        })
+        .unwrap();
+        let r = client
+            .post_query(&format!("{}/x", server.uri()), "{}")
+            .await;
+        assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_query_is_repeated_once_then_the_endpoint_is_skipped() {
+        for (retries, sent) in [(0, 1), (2, 2), (10, 2)] {
+            let server = slow(Duration::from_secs(30)).await;
+            let mut config = queries();
+            config.query_timeout = Duration::from_millis(200);
+            config.retry.retries = retries;
+            let client = HttpClient::new(config).unwrap();
+            let url = format!("{}/x", server.uri());
+            let r = client.post_query(&url, "{}").await;
+            assert_eq!(r, Err(HttpError::Timeout), "retries {retries}");
+            let r = client.get(&url, &Validators::default()).await;
+            assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
+            let got = server.received_requests().await.unwrap().len();
+            assert_eq!(got, sent, "retries {retries}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_query_answered_with_5xx_keeps_the_whole_retry_budget() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let client = HttpClient::new(queries()).unwrap();
+        let r = client
+            .post_query(&format!("{}/x", server.uri()), "{}")
+            .await;
+        assert_eq!(r, Err(HttpError::Server(503)));
+    }
+
+    /// The listener never speaks, so the TLS handshake never ends: the
+    /// connection is bounded by the request timeout, not by the query's.
+    #[tokio::test]
+    async fn a_query_that_cannot_connect_gives_up_at_the_request_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/x", listener.local_addr().unwrap());
+        let client = HttpClient::new(HttpConfig {
+            query_timeout: Duration::from_secs(30),
+            ..queries()
+        })
+        .unwrap();
+        let started = Instant::now();
+        let r = client.post_query(&url, "{}").await;
+        assert_eq!(r, Err(HttpError::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

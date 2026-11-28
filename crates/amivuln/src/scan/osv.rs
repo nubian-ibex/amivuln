@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! OSV loading: one batched query per chunk of packages, then the advisory documents.
 
+use amivuln_sources::fetch::fetch_after_failure;
+use amivuln_sources::http::{HttpError, Response};
+
 use super::{
     Config, DistroData, Duration, Ecosystem, FetchError, Fetched, Fetcher, OsvData, PackageRef,
     SourceId, SourceReport, SourceStatus, describe, fetch_cached_body, report_of, worse,
@@ -300,19 +303,20 @@ fn batch_of(queries: &[(&OsvQuery<'_>, Option<&str>)]) -> Option<String> {
     amivuln_sources::osv::batch_request_many(&asked).ok()
 }
 
-/// Sends one `querybatch` request and returns the answer of each query, or
-/// `None` when the network or the answer failed.
+/// Sends one `querybatch` request and returns the answer of each query:
+/// `None` when the answer cannot be used, an error when the request failed.
 async fn post_batch(
     f: &Fetcher<'_>,
     url: &str,
     queries: &[(&OsvQuery<'_>, Option<&str>)],
-) -> Option<Vec<Vec<u8>>> {
-    let request = batch_of(queries)?;
-    let Ok(amivuln_sources::http::Response::Fresh { body, .. }) = f.http.post(url, &request).await
-    else {
-        return None;
+) -> Result<Option<Vec<Vec<u8>>>, HttpError> {
+    let Some(request) = batch_of(queries) else {
+        return Ok(None);
     };
-    amivuln_sources::osv::split_batch(&body, queries.len()).ok()
+    let Response::Fresh { body, .. } = f.http.post_query(url, &request).await? else {
+        return Ok(None);
+    };
+    Ok(amivuln_sources::osv::split_batch(&body, queries.len()).ok())
 }
 
 /// Reads the pages OSV left for the next request and joins them to the answers.
@@ -338,7 +342,7 @@ async fn read_next_pages(f: &Fetcher<'_>, url: &str, slots: &mut [Slot<'_, '_>])
                 .iter()
                 .map(|(slot, token)| (slot.query, Some(token.as_str())))
                 .collect();
-            let Some(parts) = post_batch(f, url, &asked).await else {
+            let Ok(Some(parts)) = post_batch(f, url, &asked).await else {
                 return;
             };
             for ((slot, _), part) in chunk.iter_mut().zip(parts) {
@@ -362,6 +366,8 @@ async fn read_next_pages(f: &Fetcher<'_>, url: &str, slots: &mut [Slot<'_, '_>])
 /// are, the rest go to OSV in batches of [`OSV_BATCH`], and each answer is
 /// cached as the answer of its own query. Whatever a batch could not answer
 /// falls back to the per-query path (stale cache, offline database, error).
+/// Once OSV leaves a request unanswered, nothing more is sent: asking again,
+/// query by query, would only repeat the wait (ADR-0028).
 /// With [`Pages::All`] the remaining pages of long answers are read too.
 pub(super) async fn query_osv(
     f: &Fetcher<'_>,
@@ -391,13 +397,19 @@ pub(super) async fn query_osv(
             }));
         }
     }
+    let mut silent = false;
     if !f.offline {
         let mut pending: Vec<&mut Slot<'_, '_>> =
             slots.iter_mut().filter(|s| s.answer.is_none()).collect();
         for chunk in pending.chunks_mut(OSV_BATCH) {
             let asked: Vec<_> = chunk.iter().map(|s| (s.query, None)).collect();
-            let Some(parts) = post_batch(f, &url, &asked).await else {
-                continue;
+            let parts = match post_batch(f, &url, &asked).await {
+                Ok(Some(parts)) => parts,
+                Err(HttpError::Timeout) => {
+                    silent = true;
+                    break;
+                }
+                Ok(None) | Err(_) => continue,
             };
             for (slot, part) in chunk.iter_mut().zip(parts) {
                 // A part with pages left is cached once they are joined. A
@@ -414,12 +426,19 @@ pub(super) async fn query_osv(
         }
     }
     for slot in &mut slots {
-        if slot.answer.is_none() {
-            slot.answer =
-                Some(fetch_cached_body(&f.ctx(), &slot.key, &url, Some(&slot.query.body)).await);
+        if slot.answer.is_some() {
+            continue;
         }
+        let answer = if silent {
+            fetch_after_failure(&f.ctx(), &slot.key, HttpError::Timeout)
+        } else {
+            let answer = fetch_cached_body(&f.ctx(), &slot.key, &url, Some(&slot.query.body)).await;
+            silent = matches!(answer, Err(FetchError::Unavailable(HttpError::Timeout)));
+            answer
+        };
+        slot.answer = Some(answer);
     }
-    if pages == Pages::All && !f.offline {
+    if pages == Pages::All && !f.offline && !silent {
         read_next_pages(f, &url, &mut slots).await;
     }
     slots.into_iter().filter_map(|s| s.answer).collect()
@@ -670,6 +689,8 @@ mod tests {
     use crate::scan::{Fetcher, PackageRef};
     use amivuln_cache::{Cache, Policy as CachePolicy};
     use amivuln_sources::http::{HttpClient, HttpConfig};
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn rocky_is_asked_by_binary_and_source_name() {
@@ -722,6 +743,133 @@ mod tests {
         fetch_advisories(&f, "https://osv.invalid", "Debian:12", ids)
             .await
             .1
+    }
+
+    /// A client whose requests get 100 ms and queries 1 s, with no wait
+    /// between attempts.
+    fn short_limits() -> HttpClient {
+        HttpClient::new(HttpConfig {
+            timeout: Duration::from_millis(100),
+            query_timeout: Duration::from_secs(1),
+            allow_insecure: true,
+            retry: amivuln_sources::resilience::RetryPolicy {
+                base: Duration::from_millis(1),
+                ..Default::default()
+            },
+            ..HttpConfig::default()
+        })
+        .unwrap()
+    }
+
+    fn queries_for(names: &[&'static str]) -> Vec<OsvQuery<'static>> {
+        names
+            .iter()
+            .map(|name| OsvQuery {
+                name,
+                ecosystem: "Debian:12".to_owned(),
+                version: "1".to_owned(),
+                body: amivuln_sources::osv::batch_request(name, "Debian:12", "1").unwrap(),
+            })
+            .collect()
+    }
+
+    /// Asks every page of `queries` of `server`, with `cache` as it is.
+    async fn ask(
+        server: &MockServer,
+        cache: &Cache,
+        queries: &[OsvQuery<'_>],
+    ) -> Vec<Result<Fetched, FetchError>> {
+        let http = short_limits();
+        let f = Fetcher {
+            http: &http,
+            cache,
+            now: 500,
+            policy: CachePolicy {
+                ttl: 100,
+                stale_max_age: 1000,
+            },
+            offline: false,
+            offline_db: None,
+            nvd_http: None,
+        };
+        query_osv(&f, &server.uri(), queries, Pages::All).await
+    }
+
+    fn answer(results: usize) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": vec![serde_json::json!({}); results]
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_batch_slower_than_the_request_timeout_is_answered() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(answer(2).set_delay(Duration::from_millis(300)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let cache = Cache::in_memory().unwrap();
+        let answers = ask(&server, &cache, &queries_for(&["linux", "bash"])).await;
+        assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_batch_is_not_asked_again_query_by_query() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(answer(3).set_delay(Duration::from_secs(30)))
+            .mount(&server)
+            .await;
+        let cache = Cache::in_memory().unwrap();
+        let queries = queries_for(&["linux", "bash", "curl"]);
+        // A stale answer still stands in for the one the network did not give.
+        let key = format!("osv:{}", queries[1].body);
+        cache
+            .put(&key, br#"{"results":[{}]}"#, None, None, 0)
+            .unwrap();
+        let answers = ask(&server, &cache, &queries).await;
+        assert!(
+            matches!(
+                answers.as_slice(),
+                [
+                    Err(FetchError::Unavailable(HttpError::Timeout)),
+                    Ok(Fetched {
+                        status: SourceStatus::Stale,
+                        ..
+                    }),
+                    Err(FetchError::Unavailable(HttpError::Timeout)),
+                ]
+            ),
+            "{answers:?}"
+        );
+        // The batch and its one repetition.
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_first_unanswered_single_query_ends_the_asking() {
+        let server = MockServer::start().await;
+        // The batch fails at once, every query after it gets no answer.
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(answer(1).set_delay(Duration::from_secs(30)))
+            .mount(&server)
+            .await;
+        let cache = Cache::in_memory().unwrap();
+        let answers = ask(&server, &cache, &queries_for(&["linux", "bash", "curl"])).await;
+        assert!(
+            answers
+                .iter()
+                .all(|a| matches!(a, Err(FetchError::Unavailable(HttpError::Timeout)))),
+            "{answers:?}"
+        );
+        // The batch, then one query twice.
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
     }
 
     #[tokio::test]
