@@ -1,6 +1,6 @@
 # ADR-0018: Rocky Linux advisories are also read by source package
 
-- Status: Accepted (2026-11-26), amended the same day: ADR-0019 reads the source a purl or SBOM states, and the module rule covers RHEL and AlmaLinux
+- Status: Accepted (2026-11-26), amended the same day: ADR-0019 reads the source a purl or SBOM states, and the module rule covers RHEL and AlmaLinux. Amendment of 2026-11-28 (subpackage epochs): Proposed
 - Date: 2026-11-26
 
 ## Context
@@ -83,3 +83,42 @@ Streams of one module are still not told apart: an AlmaLinux 8 image with an old
 
 A package version typed without its module marker is read as one outside the
 module.
+
+## Amendment (2026-11-28, Proposed): a subpackage's epoch
+
+The decision above compared a subpackage by its source's release only when its
+version-release differed from the source's. An epoch can differ alone, in both
+directions:
+
+- Rocky Linux 9: `perl-doc`, `perl-utils`, `perl-ph` and `perl-meta-notation`
+  have epoch 0 and the version-release of `perl`, whose epoch is 4. Up to date
+  images read as affected by three CVEs for each, forever.
+- Rocky Linux 9.3: `mod_ssl` has epoch 1 and `httpd` none. Its old builds read
+  as patched: 45 CVE pairs of `dnf updateinfo` were missing, and the result
+  said complete. `rmt` of `star` and the `linux-firmware` subpackages have the
+  same shape.
+- RHEL and AlmaLinux advisories list `httpd` (epoch 0) beside `mod_ssl`
+  (epoch 1). "At or above any published fix" matched the source's lower one:
+  the same 45 pairs were missing on AlmaLinux 9.3.
+
+Decision:
+
+- On every RPM package, a fix that names the package wins over one filed under
+  its source.
+- On Rocky Linux the source's release is kept for every subpackage, so a fix
+  filed under the source alone is compared by release, without epochs.
+- A Rocky Linux subpackage whose source is named without its release is
+  incomplete, like one without a source.
+
+Measured with a fix, against `dnf updateinfo` in the same container: Rocky
+Linux 9.3 with `mod_ssl` went from 50 missing pairs to 6, all
+`CVE-2023-31122`, for which OSV states an earlier fix than the repository; an
+up to date Rocky Linux 9 with the four Perl packages went from 12 wrong
+findings to none.
+
+Consequences: Rocky Linux asks the source from epoch 0 on for every
+subpackage, so a few more advisory documents are read (3 to 32 on a Rocky
+Linux 9 image). A source that raised its epoch while its version went down
+within one major release would read an older subpackage as patched; ADR-0018
+already accepted this for subpackages with a version of their own, and no case
+is known.

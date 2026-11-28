@@ -488,9 +488,14 @@ async fn distro_coverage(
             ));
             continue;
         }
-        if matches!(pkg.ecosystem, Ecosystem::Rocky(_)) && pkg.source_name.is_none() {
+        // A subpackage's source is only comparable with its release (ADR-0018).
+        let no_source = pkg
+            .source_name
+            .as_ref()
+            .is_none_or(|source| *source != pkg.name && pkg.source_vr.is_none());
+        if matches!(pkg.ecosystem, Ecosystem::Rocky(_)) && no_source {
             status = SourceStatus::Failed(
-                "Rocky Linux files advisories by source package and an input names none, so the result is not complete"
+                "Rocky Linux files advisories by source package and an input names none, or names one without its release, so the result is not complete"
                     .to_owned(),
             );
         }

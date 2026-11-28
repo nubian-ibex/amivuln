@@ -309,10 +309,10 @@ pub fn osv_assess(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Asse
     assessment
 }
 
-/// The verdict of a Rocky Linux subpackage whose version is not its source's,
-/// for a CVE filed under the source name alone: the fix compares against the
-/// source's release. The epoch is left out of both, as the source's is not
-/// known (ADR-0018).
+/// The verdict of a Rocky Linux subpackage for a CVE filed under the source
+/// name alone: the fix compares against the source's release. The epoch is left
+/// out of both, as the source's is not known and the subpackage's may differ
+/// from it (ADR-0018).
 fn source_release_verdict(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<Verdict> {
     let (Ecosystem::Rocky(_), Some(source), Some(vr)) =
         (pkg.ecosystem, &pkg.source_name, &pkg.source_vr)
@@ -1045,6 +1045,30 @@ mod tests {
             })).collect::<Vec<_>>()
         });
         OsvData::parse_advisory(doc.to_string().as_bytes(), ecosystem).unwrap()
+    }
+
+    #[test]
+    fn a_rocky_subpackage_epoch_says_nothing_about_its_source() {
+        let package =
+            |purl: &str| amivuln_resolve::from_purl(purl, Some(Ecosystem::Rocky(9))).unwrap();
+        // `perl-doc` has no epoch and `perl` has 4: the fixed build is fixed.
+        let osv = advisory("Rocky Linux:9", &[("perl", "4:5.32.1-484.el9_8")]);
+        let perl_doc = |release: &str| {
+            package(&format!(
+                "pkg:rpm/rocky/perl-doc@5.32.1-{release}?upstream=perl-5.32.1-{release}.src.rpm"
+            ))
+        };
+        assert_eq!(osv_findings(&perl_doc("484.el9_8"), &osv, &no_vex()), []);
+        assert_eq!(osv_findings(&perl_doc("483.el9"), &osv, &no_vex()).len(), 1);
+        // `mod_ssl` has epoch 1 and `httpd` none: an old build is not fixed.
+        let osv = advisory("Rocky Linux:9", &[("httpd", "0:2.4.57-8.el9")]);
+        let mod_ssl = |release: &str| {
+            package(&format!(
+                "pkg:rpm/rocky/mod_ssl@2.4.57-{release}?epoch=1&upstream=httpd-2.4.57-{release}.src.rpm"
+            ))
+        };
+        assert_eq!(osv_findings(&mod_ssl("5.el9"), &osv, &no_vex()).len(), 1);
+        assert_eq!(osv_findings(&mod_ssl("8.el9"), &osv, &no_vex()), []);
     }
 
     #[test]
