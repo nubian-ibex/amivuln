@@ -350,7 +350,7 @@ fn ecosystem_from_os_release(os_release: &str) -> Option<Ecosystem> {
             .zip(minor.parse::<u16>().ok())
             .map(|(maj, min)| maj * 100 + min)
     } else if id == "rocky" || id == "almalinux" {
-        crate::host::rebuild_release(raw)
+        crate::host::rebuild_release(&id, raw)
     } else if id == "rhel" {
         // `9.4` is release 9; from 10 on the minor is kept (`10.2` is 1002).
         let mut parts = raw.split('.');
@@ -578,6 +578,15 @@ mod tests {
         );
         assert_eq!(
             ecosystem_from_os_release("ID=\"rocky\"\nVERSION_ID=\"10.3\"\n"),
+            Some(Ecosystem::Rocky(10))
+        );
+        assert_eq!(
+            ecosystem_from_os_release("ID=\"almalinux\"\nVERSION_ID=\"10.0\"\n"),
+            Some(Ecosystem::Alma(10))
+        );
+        // AlmaLinux Kitten.
+        assert_eq!(
+            ecosystem_from_os_release("ID=\"almalinux\"\nVERSION_ID=\"10\"\n"),
             None
         );
         let unknown = "ID=nixos\n";

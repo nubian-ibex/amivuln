@@ -13,13 +13,19 @@ pub struct HostInfo {
 
 /// The supported major release of a Rocky Linux or `AlmaLinux` `VERSION_ID`,
 /// which carries the minor too (`9.4`). One rule for hosts and containers.
-pub(crate) fn rebuild_release(version_id: &str) -> Option<u16> {
-    version_id
-        .split('.')
-        .next()?
-        .parse()
-        .ok()
-        .filter(|major| (8..=9).contains(major))
+///
+/// `AlmaLinux` Kitten, the development branch ahead of the stable releases,
+/// writes `10` without a minor and is not read: the advisories of `AlmaLinux`
+/// 10 do not describe it.
+pub(crate) fn rebuild_release(id: &str, version_id: &str) -> Option<u16> {
+    let mut parts = version_id.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let supported = match major {
+        8 | 9 => true,
+        10 => id != "almalinux" || parts.next().is_some(),
+        _ => false,
+    };
+    supported.then_some(major)
 }
 
 /// Parses the contents of an `os-release` file.
@@ -49,7 +55,7 @@ pub fn parse_os_release(content: &str) -> Option<HostInfo> {
         // os-release says `debian` with VERSION_CODENAME in newer releases and
         // VERSION_ID as a number in others; a floating version is not possible.
         "debian" => Ecosystem::Debian(version_id?.parse().ok()?),
-        "rocky" => Ecosystem::Rocky(rebuild_release(&version_id?)?),
+        "rocky" => Ecosystem::Rocky(rebuild_release("rocky", &version_id?)?),
         // RHEL declares VERSION_ID as major.minor (9.4); the major decides, and
         // from 10 on the minor too.
         "rhel" => {
@@ -58,7 +64,7 @@ pub fn parse_os_release(content: &str) -> Option<HostInfo> {
             let major = parts.next()?.parse().ok()?;
             Ecosystem::rhel(major, parts.next().and_then(|m| m.parse().ok()))
         }
-        "almalinux" => Ecosystem::Alma(rebuild_release(&version_id?)?),
+        "almalinux" => Ecosystem::Alma(rebuild_release("almalinux", &version_id?)?),
         // Leap writes 15.6 (or 16.0); Tumbleweed has a date for VERSION_ID and
         // one rolling OSV ecosystem.
         "opensuse-leap" => {
@@ -134,7 +140,13 @@ mod tests {
     #[test]
     fn rocky_and_alma_are_read_by_major_release() {
         // The values the official images carry.
-        for (version_id, release) in [("8.10", Some(8)), ("9.9", Some(9)), ("9", Some(9))] {
+        for (version_id, release) in [
+            ("8.10", Some(8)),
+            ("9.9", Some(9)),
+            ("9", Some(9)),
+            ("10.0", Some(10)),
+            ("10.3", Some(10)),
+        ] {
             for (id, ecosystem) in [
                 ("rocky", Ecosystem::Rocky as fn(u16) -> Ecosystem),
                 ("almalinux", Ecosystem::Alma),
@@ -147,10 +159,13 @@ mod tests {
                 );
             }
         }
-        // Releases that are not supported stay unrecognised.
+        // Releases that are not supported stay unrecognised. AlmaLinux Kitten,
+        // the development branch, is the one that writes `10` without a minor.
         for os in [
-            "ID=rocky\nVERSION_ID=10.3\n",
-            "ID=almalinux\nVERSION_ID=10.0\n",
+            "ID=rocky\nVERSION_ID=11.0\n",
+            "ID=almalinux\nVERSION_ID=11.0\n",
+            "ID=rocky\nVERSION_ID=7.9\n",
+            "NAME=\"AlmaLinux Kitten\"\nID=almalinux\nVERSION_ID=10\n",
         ] {
             assert_eq!(parse_os_release(os), None, "{os}");
         }

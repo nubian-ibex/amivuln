@@ -165,7 +165,8 @@ pub struct Sources {
     /// it sends the id of every CVE found to access.redhat.com. `--mitigations`
     /// turns it on for one run.
     pub mitigations: OptInSource,
-    /// Red Hat's OVAL file with the CVEs it has not fixed (RHEL 8 and 9),
+    /// Red Hat's OVAL file with the CVEs it has not fixed (RHEL 8 and 9 and
+    /// their rebuilds),
     /// 11 MB read once per cache refresh. Nothing about the host is sent.
     pub rhel_unpatched: SourceCfg,
 }
@@ -654,7 +655,7 @@ required = false
 # api_key_file = \"/etc/amivuln/nvd-api-key\"
 
 # CVEs Red Hat has not fixed (RHEL, Rocky Linux and AlmaLinux 8 and 9; OSV
-# lists fixed ones). One
+# lists fixed ones; Red Hat publishes no such file for 10). One
 # 11 MB download, read again only when the cache expires. Nothing about the
 # host is sent.
 [sources.rhel_unpatched]

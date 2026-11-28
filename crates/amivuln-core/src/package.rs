@@ -18,9 +18,10 @@ pub enum Ecosystem {
     Arch,
     /// Debian, with the release number (for example 12).
     Debian(u16),
-    /// Rocky Linux, release 8 or 9.
+    /// Rocky Linux, release 8, 9 or 10.
     Rocky(u16),
-    /// `AlmaLinux`, release 8 or 9.
+    /// `AlmaLinux`, release 8, 9 or 10. A result for 10 is never complete
+    /// (ADR-0024).
     Alma(u16),
     /// Red Hat Enterprise Linux. 8 and 9 are the major release. From 10 on OSV
     /// files each minor release apart, so the value is `major * 100 + minor`

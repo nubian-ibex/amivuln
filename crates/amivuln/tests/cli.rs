@@ -3237,6 +3237,113 @@ async fn a_rocky_package_without_its_source_is_never_complete() {
     assert!(v.to_string().contains("source package"), "{v}");
 }
 
+/// An OSV with one fix of CVE-2026-0001 in openssl for `ecosystem`, and a
+/// mirror that has nothing.
+async fn el10_osv(ecosystem: &str, required: bool) -> (MockServer, tempfile::TempDir) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/querybatch"))
+        .respond_with(|req: &wiremock::Request| {
+            let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let results: Vec<_> = asked
+                .get("queries")
+                .and_then(serde_json::Value::as_array)
+                .unwrap()
+                .iter()
+                .map(|_| serde_json::json!({"vulns": [{"id": "ALSA-2026:0001"}]}))
+                .collect();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "results": results }))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/vulns/ALSA-2026:0001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "ALSA-2026:0001",
+            "upstream": ["CVE-2026-0001"],
+            "affected": [{
+                "package": {"name": "openssl", "ecosystem": ecosystem},
+                "ranges": [{"type": "ECOSYSTEM", "events": [
+                    {"introduced": "0"}, {"fixed": "1:3.5.1-8.el10_1"}
+                ]}]
+            }]
+        })))
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("cfg.toml"),
+        format!(
+            "[network]\nallow_insecure_http = true\nretries = 0\n[sources.distro]\nurl = \"{0}\"\n\
+             fallback = [\"{0}/mirror\"]\nrequired = {required}\n\
+             [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    (server, home)
+}
+
+/// `AlmaLinux` 10's errata leave binary packages out: a package they do not name
+/// reads as clean, so the result is never complete (ADR-0024).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alma_10_result_is_never_complete() {
+    // The source is required whatever the configuration says.
+    for required in [true, false] {
+        let (_server, home) = el10_osv("AlmaLinux:10", required).await;
+        for (target, found) in [
+            ("openssl@1:3.5.1-7.el10_1", 1),
+            ("openssl@1:3.5.1-8.el10_1", 0),
+        ] {
+            let (code, v) = ask_ubuntu(&home, "alma:10", target).await;
+            assert_eq!(code, Some(2), "{v}");
+            assert_eq!(v["complete"], false, "{v}");
+            let findings = v["targets"][0]["findings"].as_array().unwrap();
+            assert_eq!(findings.len(), found, "the findings are kept: {v}");
+            let osv = v["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == "osv")
+                .unwrap();
+            assert_eq!(osv["status"], "failed", "{v}");
+            assert_eq!(osv["required"], true, "{v}");
+            assert!(
+                osv["detail"].as_str().unwrap().contains("binary packages"),
+                "{v}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rocky_10_result_is_a_complete_lower_bound() {
+    let (_server, home) = el10_osv("Rocky Linux:10", true).await;
+    let (code, v) = ask_ubuntu(
+        &home,
+        "rocky:10",
+        "pkg:rpm/rocky/openssl@3.5.1-7.el10_1?epoch=1&upstream=openssl-3.5.1-7.el10_1.src.rpm",
+    )
+    .await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["id"], "CVE-2026-0001", "{v}");
+    let unfixed = v["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "redhat-oval")
+        .unwrap();
+    assert_eq!(unfixed["status"], "skipped", "{v}");
+    assert!(
+        unfixed["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Rocky Linux 10"),
+        "{v}"
+    );
+}
+
 /// Debian, Ubuntu, Alpine and openSUSE file advisories by source package: a
 /// binary's name finds nothing, which says nothing about the package.
 #[tokio::test(flavor = "multi_thread")]

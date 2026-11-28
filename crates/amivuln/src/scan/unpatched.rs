@@ -15,7 +15,7 @@ use super::{Config, Duration, Ecosystem, Fetcher, report_of};
 
 const REDHAT_DATA_URL: &str = "https://security.access.redhat.com";
 
-/// Where Red Hat publishes the file for a release; none exists for RHEL 10.
+/// Where Red Hat publishes the file for a release; none exists for release 10.
 fn oval_url(base: &str, release: u16) -> String {
     let base = base.trim_end_matches('/');
     format!("{base}/data/oval/v2/RHEL{release}/rhel-{release}-including-unpatched.oval.xml.bz2")
@@ -65,6 +65,32 @@ pub(super) fn stream_unknown(reports: &[TargetReport], release: u16) -> bool {
     })
 }
 
+/// Why release `release` has no list, naming each distribution among the
+/// packages that is judged by it.
+fn no_list(reports: &[TargetReport], release: u16) -> String {
+    let rebuilds: std::collections::BTreeSet<&str> = reports
+        .iter()
+        .filter(|t| release_of(t.package.ecosystem) == Some(release))
+        .filter_map(|t| match t.package.ecosystem {
+            Ecosystem::Rocky(_) => Some("Rocky Linux"),
+            Ecosystem::Alma(_) => Some("AlmaLinux"),
+            _ => None,
+        })
+        .collect();
+    let rebuilds: Vec<String> = rebuilds
+        .iter()
+        .map(|name| format!("{name} {release}"))
+        .collect();
+    let also = if rebuilds.is_empty() {
+        String::new()
+    } else {
+        format!(", so none is known for {} either", rebuilds.join(" and "))
+    };
+    format!(
+        "Red Hat publishes no list of unfixed CVEs for RHEL {release}{also}: the result is a lower bound"
+    )
+}
+
 /// The index of one RHEL major release, with its report.
 ///
 /// A rebuild ships Red Hat's sources, so a CVE Red Hat has not fixed has no fix
@@ -78,6 +104,7 @@ pub(super) async fn load_unpatched(
     f: &Fetcher<'_>,
     cfg: &Config,
     release: u16,
+    reports: &[TargetReport],
 ) -> (Option<UnpatchedIndex>, SourceReport) {
     let source = &cfg.sources.rhel_unpatched;
     let report = |status: SourceStatus, age: Duration| {
@@ -90,9 +117,7 @@ pub(super) async fn load_unpatched(
         );
     }
     if !matches!(release, 8 | 9) {
-        let why = format!(
-            "Red Hat publishes no list of unfixed CVEs for RHEL {release}: the result is a lower bound"
-        );
+        let why = no_list(reports, release);
         return (None, report(SourceStatus::Skipped(why), Duration::ZERO));
     }
     let key = format!("redhat-oval-index:{release}");
