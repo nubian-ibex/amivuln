@@ -149,8 +149,9 @@ pub(super) async fn load_unpatched(
 
 /// Adds to each package of `release` (RHEL, Rocky Linux or `AlmaLinux`) the
 /// CVEs Red Hat lists as unfixed for it. A CVE the package already has an answer
-/// for, open or settled, keeps it; only the ones it cannot show are added, as
-/// affected with no fix. What was answered for another package says nothing:
+/// for, open or settled, keeps it; the ones it cannot show are added as affected
+/// with no fix, and an unverified one becomes that too when the entry is about
+/// this package. What was answered for another package says nothing:
 /// the same CVE can be fixed in one and not in the other.
 ///
 /// A package of a module stream also gets what Red Hat lists for that stream
@@ -198,12 +199,24 @@ pub(super) fn add_unpatched(
             (&a.cve, a_plain, a.state).cmp(&(&b.cve, b_plain, b.state))
         });
         unfixed.dedup_by(|(_, a), (_, b)| a.cve == b.cve);
-        for (_, u) in unfixed {
-            if target
+        let in_module = target.package.module_stream.is_some()
+            || is_module_build(&target.package.version.to_string());
+        for (plain, u) in unfixed {
+            // An unverified CVE is not an answer: Red Hat's statement that the
+            // package has no fix replaces it. On a module package only the
+            // entry of its stream states that; the plain name is the package
+            // outside the module.
+            let unverified = target
                 .findings
                 .iter()
-                .chain(&target.resolved)
-                .any(|f| f.id == u.cve)
+                .position(|f| f.id == u.cve && f.verdict == Verdict::Unverified)
+                .filter(|_| !(plain && in_module));
+            if unverified.is_none()
+                && target
+                    .findings
+                    .iter()
+                    .chain(&target.resolved)
+                    .any(|f| f.id == u.cve)
             {
                 continue;
             }
@@ -211,7 +224,13 @@ pub(super) fn add_unpatched(
             apply_vex(&mut verdict, vex, &u.cve);
             let mut finding = Finding::new(u.cve.clone(), u.severity, verdict);
             finding.vendor_state = Some(u.state.as_str().to_owned());
-            target.findings.push(finding);
+            match unverified.and_then(|i| target.findings.get_mut(i)) {
+                Some(old) => {
+                    finding.severity = finding.severity.max(old.severity);
+                    *old = finding;
+                }
+                None => target.findings.push(finding),
+            }
             added = true;
         }
         if added {
@@ -346,6 +365,49 @@ mod tests {
             ]
         );
         assert!(reports[0].resolved.is_empty(), "{:?}", reports[0].resolved);
+    }
+
+    #[test]
+    fn an_unfixed_entry_upgrades_an_unverified_cve() {
+        // Unverified is not an answer: only another stream's fix matched, and
+        // Red Hat says this package has none.
+        let mut report = target("openssl", Ecosystem::Rhel(9), Vec::new());
+        report.findings = vec![Finding::new(
+            "CVE-2024-0001",
+            Severity::Unknown,
+            Verdict::Unverified,
+        )];
+        let mut reports = vec![report];
+        add_unpatched(&mut reports, 9, &index(), &[]);
+        let f = &reports[0].findings;
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].verdict, Verdict::Affected { fixed_in: None });
+        assert_eq!(f[0].severity, Severity::High);
+        assert!(f[0].vendor_state.is_some(), "{f:?}");
+    }
+
+    #[test]
+    fn on_a_module_package_only_its_stream_upgrades_an_unverified_cve() {
+        // The plain name is the package outside the module, which says nothing
+        // about whether the stream already holds the fix.
+        let index = UnpatchedIndex::from_reduced(
+            b"CVE-2099-0001\tFix deferred\tLow\tnodejs:22/nodejs\n\
+              CVE-2099-0002\tFix deferred\tLow\tnodejs\n",
+        )
+        .unwrap();
+        let mut report = target("nodejs", Ecosystem::Rhel(8), Vec::new());
+        report.package.module_stream = Some("nodejs:22".into());
+        report.findings = ["CVE-2099-0001", "CVE-2099-0002"]
+            .map(|id| Finding::new(id, Severity::Low, Verdict::Unverified))
+            .into();
+        let mut reports = vec![report];
+        add_unpatched(&mut reports, 8, &index, &[]);
+        let found: Vec<_> = reports[0]
+            .findings
+            .iter()
+            .map(|f| (f.id.as_str(), f.verdict == Verdict::Unverified))
+            .collect();
+        assert_eq!(found, [("CVE-2099-0001", false), ("CVE-2099-0002", true)]);
     }
 
     #[test]
