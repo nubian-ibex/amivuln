@@ -42,7 +42,9 @@ fn severity_label(opts: RenderOptions, s: Severity) -> String {
     paint(opts, code, text)
 }
 
-fn ecosystem_label(e: Ecosystem) -> String {
+/// An ecosystem and release as a person writes them: `Debian 11`.
+#[must_use]
+pub fn ecosystem_label(e: Ecosystem) -> String {
     match e {
         Ecosystem::Fedora(v) => format!("Fedora {v}"),
         Ecosystem::Arch => "Arch Linux".to_owned(),

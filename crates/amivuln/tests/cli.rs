@@ -3257,6 +3257,29 @@ async fn a_rhel_10_host_is_judged_by_its_minor_release() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_release_past_its_support_keeps_findings_and_exits_two() {
+    let (_server, home) = rhel10_osv().await;
+    // 2035-06-01, the day after RHEL 10's maintenance support ends.
+    let (code, v) = ask_at(
+        &home,
+        2_064_268_800,
+        "rhel:10.2",
+        "openssl@1:3.5.5-2.el10_2",
+    )
+    .await;
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["id"], "CVE-2026-0001", "{v}");
+    assert!(
+        v["sources"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("Red Hat Enterprise Linux 10.2 is past its support (last day 2035-05-31)"),
+        "{v}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_rhel_10_without_a_minor_release_is_never_complete() {
     let (_server, home) = rhel10_osv().await;
     let (code, v) = ask_ubuntu(&home, "rhel:10", "openssl@1:3.5.5-2.el10_2").await;
