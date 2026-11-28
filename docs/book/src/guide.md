@@ -40,6 +40,12 @@ advisory opens with, Red Hat's classification, and the textual severity of a
 language advisory. When a distribution advisory states no rating, its CVSS 3
 vector is rated (the distribution's vector before NVD's).
 
+An advisory with no CVSS 3 vector is rated from its CVSS 4.0 vector, when it
+has one. Only the base metrics are read, as for version 3: an advisory whose
+vector also says that no exploit is known (`E:U`) can read higher here than the
+score published with it. Such a rating never replaces one that another
+advisory of the same CVE gives.
+
 Some advisories carry neither, openSUSE's among them. Those findings are
 `unknown` in the JSON, are counted with the low ones in the summary and in the
 host score, and no `--fail-on` severity level can judge them: the run says so

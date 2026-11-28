@@ -1118,6 +1118,7 @@ mod tests {
                 .map(|(n, f)| ((*n).to_owned(), (*f).to_owned()))
                 .collect(),
             severity: Some("IMPORTANT".into()),
+            severity_from_cvss4: false,
         };
         OsvData::from_entries(vec![
             entry(
@@ -1160,6 +1161,7 @@ mod tests {
             fixed: None,
             fixes: Vec::new(),
             severity: None,
+            severity_from_cvss4: false,
         }]);
         let found = osv_findings(&rhel_pkg("glibc", "2.36-9"), &osv, &[]);
         assert_eq!(found.len(), 1);

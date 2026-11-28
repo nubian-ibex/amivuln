@@ -347,9 +347,9 @@ fn rating_word(word: &str) -> Option<String> {
 
 /// The severity of an advisory, in the order of who is speaking: the
 /// distribution's own rating (Ubuntu's priority, Debian's urgency, the rating
-/// a Rocky Linux or `AlmaLinux` summary opens with) and only then a CVSS
-/// vector, the distribution's before NVD's. Language advisories are rated by
-/// their textual severity alone (ADR-0013).
+/// a Rocky Linux or `AlmaLinux` summary opens with) and only then a CVSS 3
+/// vector. Language advisories are rated by their textual severity alone
+/// (ADR-0013).
 fn advisory_severity(raw: &RawVuln, ecosystem: &str) -> Option<String> {
     let ubuntu = raw
         .severity
@@ -372,22 +372,39 @@ fn advisory_severity(raw: &RawVuln, ecosystem: &str) -> Option<String> {
         .then(|| raw.summary.split_once(':'))
         .flatten()
         .and_then(|(rating, _)| rating_word(rating));
-    let vector = || {
-        if matches!(ecosystem, "Go" | "crates.io") {
-            return None;
-        }
-        let mut vectors: Vec<&RawSeverity> = raw
-            .severity
-            .iter()
-            .filter(|s| s.kind == "CVSS_V3")
-            .collect();
-        vectors.sort_by_key(|s| s.source == "NVD");
-        vectors
-            .into_iter()
-            .find_map(|s| crate::cvss::rating(&s.score))
-            .map(str::to_owned)
-    };
-    ubuntu.or(debian).or(rebuild).or_else(vector)
+    ubuntu
+        .or(debian)
+        .or(rebuild)
+        .or_else(|| vector_rating(raw, ecosystem, "CVSS_V3", crate::cvss::rating))
+}
+
+/// The rating of the first vector of one `kind` that has one, the
+/// distribution's before NVD's. A language advisory is not rated from its
+/// vector (ADR-0013).
+fn vector_rating(
+    raw: &RawVuln,
+    ecosystem: &str,
+    kind: &str,
+    rate: fn(&str) -> Option<&'static str>,
+) -> Option<String> {
+    if matches!(ecosystem, "Go" | "crates.io") {
+        return None;
+    }
+    let mut vectors: Vec<&RawSeverity> = raw.severity.iter().filter(|s| s.kind == kind).collect();
+    vectors.sort_by_key(|s| s.source == "NVD");
+    vectors
+        .into_iter()
+        .find_map(|s| rate(&s.score))
+        .map(str::to_owned)
+}
+
+/// The CVSS 4 rating, for an advisory that states no other: one with a CVSS 3
+/// vector is left to that vector, even one that rates nothing.
+fn cvss4_rating(raw: &RawVuln, ecosystem: &str) -> Option<String> {
+    if raw.severity.iter().any(|s| s.kind == "CVSS_V3") {
+        return None;
+    }
+    vector_rating(raw, ecosystem, "CVSS_V4", crate::cvss::rating_v4)
 }
 
 /// The vendor block; only the textual severity GitHub advisories carry.
@@ -449,6 +466,9 @@ pub struct OsvEntry {
     /// upper-cased: the advisory database's own rating, or the rating of its
     /// CVSS vector.
     pub severity: Option<String>,
+    /// The severity comes from a CVSS 4 vector, which ranks behind every
+    /// other rating of the same CVE.
+    pub severity_from_cvss4: bool,
 }
 
 /// Advisories grouped by CVE.
@@ -525,12 +545,19 @@ impl OsvData {
             .map(|v| v.to_ascii_uppercase())
             .or_else(|| severity_from_references(&raw.references))
             .or_else(|| advisory_severity(&raw, ecosystem));
+        let from_cvss4 = severity
+            .is_none()
+            .then(|| cvss4_rating(&raw, ecosystem))
+            .flatten();
+        let severity_from_cvss4 = from_cvss4.is_some();
+        let severity = severity.or(from_cvss4);
         Ok(Self::from_entries(vec![OsvEntry {
             advisory: lowest_fix.clone().unwrap_or_default(),
             cves,
             fixed: lowest_fix,
             fixes,
             severity,
+            severity_from_cvss4,
         }]))
     }
 
@@ -563,7 +590,8 @@ impl OsvData {
             .collect()
     }
 
-    /// The most severe textual severity recorded for a CVE, when any.
+    /// The most severe textual severity recorded for a CVE, when any. A CVSS 4
+    /// rating counts only when no advisory of the CVE rates it otherwise.
     #[must_use]
     pub fn severity_for(&self, cve: &str) -> Option<&str> {
         let rank = |s: &str| match s {
@@ -576,8 +604,9 @@ impl OsvData {
         self.by_cve
             .get(cve)?
             .iter()
-            .filter_map(|e| e.severity.as_deref())
-            .max_by_key(|s| rank(s))
+            .filter_map(|e| Some((!e.severity_from_cvss4, e.severity.as_deref()?)))
+            .max_by_key(|(stated, s)| (*stated, rank(s)))
+            .map(|(_, s)| s)
     }
 
     /// The earliest fix published for a CVE, when any.
@@ -976,6 +1005,76 @@ mod tests {
         ] {
             assert_eq!(severity_of("Alpine:v3.20", doc.clone()), None, "{doc}");
         }
+    }
+
+    #[test]
+    fn a_version_4_vector_rates_only_what_nothing_else_rates() {
+        let v4 = |vector: &str| serde_json::json!({"type": "CVSS_V4", "score": vector});
+        let v3 = |vector: &str| serde_json::json!({"type": "CVSS_V3", "score": vector});
+        let critical = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N";
+        let medium = "CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:A/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N";
+        let low3 = "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:L";
+        let doc = |severity: serde_json::Value| serde_json::json!({"id": "DEBIAN-CVE-2026-0001", "severity": severity});
+        let rated = |severity| severity_of("Debian:13", doc(severity));
+        assert_eq!(
+            rated(serde_json::json!([v4(critical)])).as_deref(),
+            Some("CRITICAL")
+        );
+        // A version 3 vector speaks first, and silences version 4 even when it
+        // rates nothing.
+        assert_eq!(
+            rated(serde_json::json!([v4(critical), v3(low3)])).as_deref(),
+            Some("LOW")
+        );
+        assert_eq!(
+            rated(serde_json::json!([v4(critical), v3("not a vector")])),
+            None
+        );
+        // The distribution's vector before NVD's.
+        let mut nvd = v4(critical);
+        nvd["source"] = "NVD".into();
+        assert_eq!(
+            rated(serde_json::json!([nvd, v4(medium)])).as_deref(),
+            Some("MEDIUM")
+        );
+        // A distribution rating wins.
+        let mut urgent = doc(serde_json::json!([v4(critical)]));
+        urgent["affected"] = serde_json::json!([{
+            "package": {"name": "openssl", "ecosystem": "Debian:13"},
+            "ecosystem_specific": {"urgency": "low"}
+        }]);
+        assert_eq!(severity_of("Debian:13", urgent).as_deref(), Some("LOW"));
+        // A language advisory is not rated from its vector (ADR-0013).
+        let rust = serde_json::json!({"id": "RUSTSEC-2026-0001", "severity": [v4(critical)]});
+        assert_eq!(severity_of("crates.io", rust), None);
+    }
+
+    /// Two advisories can cover one CVE: a rating from a version 4 vector must
+    /// not outrank one the CVE already had.
+    #[test]
+    fn a_version_4_rating_does_not_outrank_another_advisory() {
+        let parse = |doc: serde_json::Value| {
+            OsvData::parse_advisory(doc.to_string().as_bytes(), "Debian:13")
+                .unwrap()
+                .entries()
+        };
+        let scored = parse(serde_json::json!({"id": "DEBIAN-CVE-2026-0001",
+            "upstream": ["CVE-2026-0001"],
+            "severity": [{"type": "CVSS_V4",
+                "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}]}));
+        let stated = parse(serde_json::json!({"id": "DSA-0001-1",
+            "upstream": ["CVE-2026-0001"],
+            "severity": [{"type": "CVSS_V3",
+                "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:L"}]}));
+        for entries in [
+            [scored.clone(), stated.clone()].concat(),
+            [stated, scored.clone()].concat(),
+        ] {
+            let data = OsvData::from_entries(entries);
+            assert_eq!(data.severity_for("CVE-2026-0001"), Some("LOW"));
+        }
+        let alone = OsvData::from_entries(scored);
+        assert_eq!(alone.severity_for("CVE-2026-0001"), Some("CRITICAL"));
     }
 
     #[test]
