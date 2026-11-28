@@ -113,6 +113,37 @@ considered, none added here:
 
 Option 1 is the candidate for a follow up; the choice among them is open.
 
+## Enhancement advisories are still not read
+
+amivuln drops the id of a Red Hat enhancement advisory (RHEA) that OSV returns.
+Measured on 2026-11-28:
+
+- 19 of them name CVEs for the RHEL 8 and 9 repositories, and Red Hat's CVE data
+  lists each of those 19 for its CVEs.
+- In OSV's export, 429 (release, package, CVE) entries have no RHSA or RHBA fix
+  of the same stream beside the RHEA's. 38 have a lower one too, from three
+  advisories: `krb5` (RHEA-2023:3850), `nginx:1.22` (RHEA-2023:6562) and .NET 8
+  (RHEA-2023:6741).
+- The binary reading them, on 256 package versions of RHEL 8 and 9: 189 pairs
+  (package, CVE) that were not shown at all become affected, 126 unverified ones
+  become affected (21 of them `nodejs-nodemon`), 21 name a lower fix, and 21
+  read as affected while the installed build is the RHSA fix. OSV returns only
+  the advisories whose range holds the installed version, so the RHSA that the
+  build satisfies is not there to settle it.
+
+Reading them as the other advisories are read therefore adds false results, and
+this change does not do it. The cost is the project's first rule: those CVEs of
+a package outside a module read as clean, as in 1.3.1, and some module CVEs that
+1.3.1 reported with another stream's fix are now unverified. Open choices:
+
+1. Read them all, and accept the false results of the three advisories.
+2. Read them, and for a package one matches, ask OSV for every advisory of the
+   package, to see whether the build holds a lower fix. More requests; not built
+   or measured. The candidate for a follow up.
+3. Let them settle only a CVE that is otherwise unverified: no false result in
+   the sample, one is possible, and the 189 pairs stay hidden.
+4. Skip the three advisories by id: a list that has to be kept.
+
 ## Consequences
 
 - On RHEL many findings of an up to date module package move from affected to

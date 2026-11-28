@@ -29,14 +29,16 @@ not visible in this data.
 ## Red Hat Enterprise Linux
 
 RHEL is judged from OSV's `Red Hat` ecosystem, which republishes Red Hat
-security advisories (RHSA and RHBA). OSV files a package under the repository
-it ships in (`Red Hat:enterprise_linux:9::baseos`, `::appstream`, `::crb`) and
-the rpm database does not record which, so amivuln asks all three and merges
-the answers. One CVE usually has several fixes, one per minor stream (GA, EUS,
-E4S). amivuln follows the Fedora rule: an installed version at or above any
-published fix is patched, and an older one is reported against the lowest fix.
-A host that is not on the lowest stream can therefore see a fix it cannot
-install; the finding names the version so the stream can be checked.
+security advisories (RHSA and RHBA). Enhancement advisories (RHEA) are not
+read, so a CVE that only one of them fixes is not shown (ADR-0023). OSV files a
+package under the repository it ships in (`Red Hat:enterprise_linux:9::baseos`,
+`::appstream`, `::crb`) and the rpm database does not record which, so amivuln
+asks all three and merges the answers. One CVE usually has several fixes, one
+per minor stream (GA, EUS, E4S). amivuln follows the Fedora rule: an installed
+version at or above any published fix is patched, and an older one is reported
+against the lowest fix. A host that is not on the lowest stream can therefore
+see a fix it cannot install; the finding names the version so the stream can be
+checked.
 
 **Unfixed CVEs.** OSV carries advisories that shipped a fix. A CVE that Red Hat
 has not fixed (`Affected`, `Fix deferred`, `Will not fix`, `Out of support
