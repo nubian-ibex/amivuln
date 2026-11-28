@@ -297,7 +297,7 @@ pub fn osv_assess(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Asse
         .into_iter()
         .partition(|(_, v)| matches!(v, Verdict::Affected { .. } | Verdict::Unverified));
     let make = |(id, verdict): (String, Verdict)| {
-        let severity = osv_severity(osv.severity_for(&id));
+        let severity = osv_severity(osv.severity_for(&id, pkg.osv_name()));
         Finding::new(id, severity, verdict)
     };
     let mut assessment = Assessment {
@@ -499,7 +499,7 @@ fn osv_language_assessment(
             .map(Version::Semver);
         let mut verdict = Verdict::Affected { fixed_in };
         apply_vex(&mut verdict, vex, &cve);
-        let severity = osv_severity(osv.severity_for(&cve));
+        let severity = osv_severity(osv.severity_for(&cve, &pkg.name));
         if matches!(verdict, Verdict::Affected { .. } | Verdict::Unverified) {
             out.findings.push(Finding::new(cve, severity, verdict));
         } else {
@@ -965,6 +965,41 @@ mod tests {
         );
     }
 
+    /// Debian rates a CVE per source package: the urgency of the package asked
+    /// about is its severity, whatever the others of the release say
+    /// (the shape of `DEBIAN-CVE-2011-3389`).
+    #[test]
+    fn debian_urgency_is_the_one_of_the_source_package() {
+        let affected = |name: &str, urgency: &str| {
+            serde_json::json!({
+                "package": {"name": name, "ecosystem": "Debian:12"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+                "ecosystem_specific": {"urgency": urgency}
+            })
+        };
+        let doc = serde_json::json!({
+            "id": "DEBIAN-CVE-2011-3389",
+            "upstream": ["CVE-2011-3389"],
+            "affected": [
+                affected("curl", "not yet assigned"),
+                affected("gnutls28", "unimportant"),
+                affected("nss", "medium"),
+            ]
+        });
+        let osv = OsvData::parse_advisory(doc.to_string().as_bytes(), "Debian:12").unwrap();
+        for (binary, source, expected) in [
+            ("libgnutls30", "gnutls28", Severity::Low),
+            ("libnss3", "nss", Severity::Medium),
+            ("libcurl4", "curl", Severity::Unknown),
+        ] {
+            let mut pkg =
+                amivuln_resolve::from_name_version(Ecosystem::Debian(12), binary, "1.0-1").unwrap();
+            amivuln_resolve::set_source(&mut pkg, source, None);
+            let found = osv_findings(&pkg, &osv, &no_vex());
+            assert_eq!(found[0].severity, expected, "{source}");
+        }
+    }
+
     /// Debian advisories state versions of the source package, which a binary
     /// package may not share: `dmsetup` has an epoch `lvm2` has not.
     #[test]
@@ -1118,6 +1153,7 @@ mod tests {
                 .map(|(n, f)| ((*n).to_owned(), (*f).to_owned()))
                 .collect(),
             severity: Some("IMPORTANT".into()),
+            package_severity: Vec::new(),
         };
         OsvData::from_entries(vec![
             entry(
@@ -1160,6 +1196,7 @@ mod tests {
             fixed: None,
             fixes: Vec::new(),
             severity: None,
+            package_severity: Vec::new(),
         }]);
         let found = osv_findings(&rhel_pkg("glibc", "2.36-9"), &osv, &[]);
         assert_eq!(found.len(), 1);
