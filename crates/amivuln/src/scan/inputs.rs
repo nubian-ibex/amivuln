@@ -396,6 +396,9 @@ pub(crate) fn running_kernel_package(eco: Ecosystem) -> Result<(String, PackageR
         .ok_or_else(|| format!("no package owns the kernel image of release {release}"))
 }
 
+/// Starts the input label of the package `--kernel` added.
+pub(super) const KERNEL_INPUT: &str = "--kernel ";
+
 /// Adds the package that owns the running kernel's image.
 fn read_kernel(
     eco: Ecosystem,
@@ -403,7 +406,7 @@ fn read_kernel(
     unresolved: &mut Vec<Unresolved>,
 ) {
     match running_kernel_package(eco) {
-        Ok((release, pkg)) => resolved.push((format!("--kernel {release}"), pkg)),
+        Ok((release, pkg)) => resolved.push((format!("{KERNEL_INPUT}{release}"), pkg)),
         Err(reason) => unresolved.push(Unresolved {
             input: "--kernel".to_owned(),
             reason,

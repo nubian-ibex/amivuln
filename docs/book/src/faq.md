@@ -14,6 +14,11 @@ negative* issue if the data does have the record.
 was no cached copy within `stale_max_age`. Retry, check the network, or use a
 mirror with `sources.distro.url`. The exit code is 2 on purpose.
 
+**On Gentoo every full scan is INCOMPLETE.** The detail of the `glsa` source
+names the installed kernel packages: no GLSA has covered a kernel since 2004, so
+nothing can be said about them. The findings of the other packages are as usual.
+Follow the kernel's own security releases for them.
+
 **Why is a package "unverified"?** The distribution has no statement about it.
 It is listed apart and does not fail a build unless you pass `--strict`.
 

@@ -92,6 +92,12 @@ How a target is identified, and what the data can and cannot show:
   unreadable or empty makes the result incomplete. For a container or another
   machine, point `[sources.distro] path` at a directory with the `glsa-*.xml`
   files. The `arch` attribute of an advisory is not read.
+  **Kernels are not judged:** no GLSA has covered a `sys-kernel/` package since
+  2004, so a kernel package in scope (`gentoo-sources`, `gentoo-kernel-bin`,
+  the kernel of a derivative or an overlay, and the others ADR-0031 lists) makes
+  the result incomplete (exit 2) and is named in the detail of the `glsa`
+  source. The headers, firmware, initramfs and build tools and the `virtual/`
+  packages are not kernels.
 - **Alpine 3.x.** The host is read from `/lib/apk/db/installed`; the same other inputs as Debian and Ubuntu. Edge and alpha images have no advisory data and are refused. Data: OSV, keyed by the origin package; only CVEs that shipped a fix are visible.
 - **Red Hat CVE data (optional, off by default).** The `mitigation` text Red
   Hat publishes per CVE, used by `--mitigations`. See the guide for what it

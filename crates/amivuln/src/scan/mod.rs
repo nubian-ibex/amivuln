@@ -45,7 +45,10 @@ mod unpatched;
 pub(crate) use inputs::{mark_running_kernel, resolve_scope};
 use osv::{MAX_OSV_ADVISORIES, load_osv};
 pub(crate) use resolve::{expand_targets, owners, resolve_all, running_services};
-use sources::{load_and_map_nvd, load_distro, load_enrichment, load_foreign, load_mitigations};
+use sources::{
+    flag_unjudged_kernels, load_and_map_nvd, load_distro, load_enrichment, load_foreign,
+    load_mitigations,
+};
 
 /// What a scan produced.
 pub(crate) struct Evaluated {
@@ -439,6 +442,7 @@ async fn gather(
         .into_iter()
         .partition(|(_, p)| served_by_other_distro(p));
     let foreign = load_foreign(fetcher, cfg, eco, &other_resolved, &mut sources).await;
+    flag_unjudged_kernels(&mut sources, resolved);
     let lang_data = if lang_resolved.is_empty() {
         None
     } else {
@@ -858,6 +862,53 @@ mod tests {
             matches!(&source.status, SourceStatus::Failed(why) if why.contains("module")),
             "{source:?}"
         );
+    }
+
+    /// The GLSA source's report for one Gentoo package, whatever the host is.
+    async fn glsa_for(host: Ecosystem, input: &str, name: &str) -> SourceReport {
+        let mut cfg = Config::default();
+        cfg.sources.distro.path =
+            Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/glsa").to_owned());
+        cfg.sources.kev.enabled = false;
+        cfg.sources.epss.enabled = false;
+        let http = HttpClient::new(HttpConfig::default()).unwrap();
+        let cache = amivuln_cache::Cache::in_memory().unwrap();
+        let fetcher = Fetcher {
+            http: &http,
+            cache: &cache,
+            now: 0,
+            policy: amivuln_cache::Policy {
+                ttl: 1,
+                stale_max_age: 1,
+            },
+            offline: true,
+            offline_db: None,
+            nvd_http: None,
+        };
+        let mut package = pkg(Ecosystem::Gentoo, name, "1.0", "deb");
+        package.version =
+            amivuln_core::Version::Gentoo("1.0".parse().unwrap_or_else(|n| match n {}));
+        let resolved = vec![(input.to_owned(), package)];
+        let ev = gather(&fetcher, &cfg, host, &resolved, &[], &[]).await;
+        ev.sources.into_iter().next().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_gentoo_kernel_is_unjudged_on_any_host_and_so_is_the_running_one() {
+        let incomplete = |r: &SourceReport| !amivuln_core::is_complete(std::slice::from_ref(r));
+        // An image scanned from another distribution.
+        let image = glsa_for(
+            Ecosystem::Fedora(44),
+            "c:sys-kernel/gentoo-sources",
+            "sys-kernel/gentoo-sources",
+        )
+        .await;
+        assert!(incomplete(&image), "{image:?}");
+        // The owner of the running kernel, under a name no rule knows.
+        let running = glsa_for(Ecosystem::Gentoo, "--kernel 1.0", "sys-boot/odd").await;
+        assert!(incomplete(&running), "{running:?}");
+        let other = glsa_for(Ecosystem::Gentoo, "sys-boot/odd", "sys-boot/odd").await;
+        assert!(!incomplete(&other), "{other:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

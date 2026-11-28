@@ -406,6 +406,30 @@ impl GlsaData {
     }
 }
 
+/// True for a package that ships a kernel, its sources or its image, which
+/// the advisories cannot judge: none has named one since `200408-24`
+/// (ADR-0031).
+///
+/// Recognised by name within `sys-kernel`, so that the kernels of overlays and
+/// derivatives count too (`sys-kernel/linux-argent`,
+/// `sys-kernel/calculate-sources`): `*-sources`, `*-kernel`, `*-kernel-bin`,
+/// `*-image`, `linux-*` other than the headers, firmware and documentation,
+/// and `gnumach`.
+#[must_use]
+pub fn is_kernel_package(name: &str) -> bool {
+    let Some(name) = name.strip_prefix("sys-kernel/") else {
+        return false;
+    };
+    if matches!(name, "linux-docs" | "linux-firmware" | "linux-headers") {
+        return false;
+    }
+    name == "gnumach"
+        || name.starts_with("linux-")
+        || ["-sources", "-kernel", "-kernel-bin", "-image"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+}
+
 /// The lowest version the ranges say a package can move to above `installed`.
 #[must_use]
 pub fn fixed_version<'a>(
@@ -429,6 +453,72 @@ mod tests {
 
     fn fixtures() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/glsa")
+    }
+
+    #[test]
+    fn kernels_are_told_apart_from_the_rest_of_sys_kernel() {
+        // Every kernel of the Gentoo repository's sys-kernel, then those of
+        // overlays and derivatives.
+        for name in [
+            "asahi-sources",
+            "gentoo-kernel",
+            "gentoo-kernel-bin",
+            "gentoo-sources",
+            "git-sources",
+            "gnumach",
+            "linux-next",
+            "mips-sources",
+            "pf-sources",
+            "raspberrypi-image",
+            "raspberrypi-sources",
+            "rt-sources",
+            "vanilla-kernel",
+            "vanilla-sources",
+            "zen-sources",
+            "calculate-sources",
+            "linux-argent",
+            "linux-image-redcore",
+            "pentoo-sources",
+            "xanmod-kernel",
+        ] {
+            let name = format!("sys-kernel/{name}");
+            assert!(is_kernel_package(&name), "{name}");
+        }
+        for name in [
+            "cryptodev",
+            "dkms",
+            "dracut",
+            "dracut-crypt-ssh",
+            "genkernel",
+            "genkernel-next",
+            "gentoo-kernel-modprep",
+            "hurd",
+            "installkernel",
+            "kci-dev",
+            "kpatch",
+            "linux-docs",
+            "linux-firmware",
+            "linux-headers",
+            "modprobed-db",
+            "rumpkernel",
+            "scx",
+            "scx-loader",
+            "udev-hid-bpf",
+            "ugrd",
+            "virtme-ng",
+        ] {
+            let name = format!("sys-kernel/{name}");
+            assert!(!is_kernel_package(&name), "{name}");
+        }
+        for name in [
+            "virtual/dist-kernel",
+            "virtual/linux-sources",
+            "dev-python/linux-procfs",
+            "sys-apps/linux-misc-apps",
+            "linux-argent",
+        ] {
+            assert!(!is_kernel_package(name), "{name}");
+        }
     }
 
     fn range(op: &str, version: &str, slot: Option<&str>) -> Range {
