@@ -6,6 +6,7 @@ use super::{
     Config, DistroData, Duration, Ecosystem, FetchError, Fetched, Fetcher, OsvData, PackageRef,
     SourceId, SourceReport, SourceStatus, describe, fetch_cached_body, report_of, worse,
 };
+use amivuln_sources::http::HttpError;
 
 pub(super) const OSV_URL: &str = "https://api.osv.dev";
 
@@ -252,6 +253,89 @@ pub(super) async fn fetch_advisories(
         age = age.max(a);
     }
     (entries, status, age)
+}
+
+/// Gives the CVEs of Ubuntu packages that no matched advisory rates the
+/// priority of their `UBUNTU-CVE-*` record. A security notice (`USN-*`) states
+/// none, and OSV does not return the CVE's record for a release it has no entry
+/// for. One document per such CVE; one that has no record stays unrated, one
+/// whose record cannot be read fails the source.
+async fn rate_ubuntu_findings(
+    f: &Fetcher<'_>,
+    base: &str,
+    packages: &[(String, PackageRef)],
+    per_package: &mut [OsvData],
+) -> (SourceStatus, Duration) {
+    use futures_util::StreamExt;
+    let unrated: std::collections::BTreeSet<String> = packages
+        .iter()
+        .zip(per_package.iter())
+        .filter(|((_, p), _)| matches!(p.ecosystem, Ecosystem::Ubuntu(_)))
+        .flat_map(|(_, data)| {
+            data.ids()
+                .into_iter()
+                .filter(|cve| data.severity_for(cve).is_none())
+        })
+        .collect();
+    let mut status = SourceStatus::Ok;
+    if unrated.len() > MAX_OSV_ADVISORIES {
+        status = SourceStatus::Failed(format!(
+            "{} Ubuntu CVE records exceeded the fetch limit of {MAX_OSV_ADVISORIES}",
+            unrated.len()
+        ));
+    }
+    let results: Vec<_> = futures_util::stream::iter(unrated.into_iter().take(MAX_OSV_ADVISORIES))
+        .map(|cve| async move {
+            let rating = fetch_ubuntu_priority(f, base, &cve).await;
+            (cve, rating)
+        })
+        .buffered(ADVISORY_PARALLEL)
+        .collect()
+        .await;
+    let mut age = Duration::ZERO;
+    for (cve, rating) in results {
+        match rating {
+            Ok((rating, fetched, old)) => {
+                status = worse(status, fetched);
+                age = age.max(old);
+                let Some(rating) = rating else { continue };
+                for ((_, p), data) in packages.iter().zip(per_package.iter_mut()) {
+                    if matches!(p.ecosystem, Ecosystem::Ubuntu(_)) && data.knows(&cve) {
+                        data.rate(&cve, &rating);
+                    }
+                }
+            }
+            Err(why) => {
+                status = worse(
+                    status,
+                    SourceStatus::Failed(format!("the severity of {cve} could not be read: {why}")),
+                );
+            }
+        }
+    }
+    (status, age)
+}
+
+/// The priority of one CVE's Ubuntu record, with the status and age of the
+/// document. No record at all is an answer, not a failure.
+async fn fetch_ubuntu_priority(
+    f: &Fetcher<'_>,
+    base: &str,
+    cve: &str,
+) -> Result<(Option<String>, SourceStatus, Duration), String> {
+    let Some(id) = amivuln_sources::osv::ubuntu_record_id(cve) else {
+        return Ok((None, SourceStatus::Ok, Duration::ZERO));
+    };
+    let url = format!("{base}/v1/vulns/{id}");
+    match fetch_cached_body(&f.ctx(), &format!("osv-advisory:{id}"), &url, None).await {
+        Ok(doc) => amivuln_sources::osv::ubuntu_priority(&doc.body, cve)
+            .map(|rating| (rating, doc.status, doc.age))
+            .map_err(|e| e.to_string()),
+        Err(FetchError::Unavailable(HttpError::Status(404))) => {
+            Ok((None, SourceStatus::Ok, Duration::ZERO))
+        }
+        Err(e) => Err(describe(&e)),
+    }
 }
 
 /// One package asked about in one OSV ecosystem.
@@ -657,7 +741,11 @@ pub(super) async fn load_osv(
     let (entries, adv_status, adv_age) = fetch_all_advisories(f, base, &asked).await;
     status = worse(status, adv_status);
     age = age.max(adv_age);
-    let per_package = split_per_package(&entries, &ids_by_package);
+    let mut per_package = split_per_package(&entries, &ids_by_package);
+    let (rating_status, rating_age) =
+        rate_ubuntu_findings(f, base, packages, &mut per_package).await;
+    status = worse(status, rating_status);
+    age = age.max(rating_age);
     (
         Some(DistroData::Osv(per_package)),
         report_of(SourceId::Osv, required, status, age),
