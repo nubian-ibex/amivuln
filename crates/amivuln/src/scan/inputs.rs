@@ -285,8 +285,9 @@ pub(crate) fn resolve_scope(
     all: bool,
     eco: Ecosystem,
     probe: bool,
+    not_owned: &mut Vec<String>,
 ) -> Result<Scope, String> {
-    let (mut resolved, unresolved) = resolve_all(targets, all, eco, probe);
+    let (mut resolved, unresolved) = resolve_all(targets, all, eco, probe, not_owned);
     let mut unresolved = unresolved;
     // A list or a document that names no package checks nothing; saying so
     // keeps a failed export from reading as clean.
@@ -385,7 +386,7 @@ pub(crate) fn running_kernel_package(eco: Ecosystem) -> Result<(String, PackageR
     }
     let image = find_kernel_image(std::path::Path::new("/"), &release)
         .ok_or_else(|| format!("no kernel image for the running release {release} was found"))?;
-    let (found, missed) = resolve_all(&[image], false, eco, false);
+    let (found, missed) = resolve_all(&[image], false, eco, false, &mut Vec::new());
     if let Some(u) = missed.into_iter().next() {
         return Err(u.reason);
     }

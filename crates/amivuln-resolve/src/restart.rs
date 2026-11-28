@@ -38,8 +38,9 @@ pub struct StaleScan {
     pub stale: Vec<StaleProcess>,
     /// Processes inspected.
     pub inspected: usize,
-    /// Processes that could not be inspected (permissions). Run as root, or
-    /// with `CAP_SYS_PTRACE`, to see all of them.
+    /// Processes that could not be inspected (permissions, or a memory map
+    /// over the size limit). Run as root, or with `CAP_SYS_PTRACE`, to see all
+    /// of them.
     pub unreadable: usize,
 }
 
@@ -94,8 +95,11 @@ fn inspect(root: &Path, pid: u32) -> Result<Option<StaleProcess>, ()> {
         .filter(|p| is_system_path(p))
         .map(str::to_owned);
     let mut libs: Vec<String> = Vec::new();
-    match read_limited(&dir.join("maps"), MAX_MAPS_BYTES) {
+    // One byte past the limit tells a cut file from a whole one.
+    let mut cut = false;
+    match read_limited(&dir.join("maps"), MAX_MAPS_BYTES + 1) {
         Some(maps) => {
+            cut = maps.len() as u64 > MAX_MAPS_BYTES;
             libs.extend(maps.lines().filter_map(deleted_path).map(str::to_owned));
         }
         None if dir.join("maps").exists() => return Err(()),
@@ -107,7 +111,8 @@ fn inspect(root: &Path, pid: u32) -> Result<Option<StaleProcess>, ()> {
         libs.retain(|l| l != e);
     }
     if exe_deleted.is_none() && libs.is_empty() {
-        return Ok(None);
+        // The part that was not read may map a replaced file.
+        return if cut { Err(()) } else { Ok(None) };
     }
     let comm =
         read_limited(&dir.join("comm"), 256).map_or_else(String::new, |c| c.trim().to_owned());
@@ -292,6 +297,21 @@ mod tests {
         );
         assert_eq!(deleted_path("garbage (deleted)"), None);
         assert_eq!(deleted_path(""), None);
+    }
+
+    /// Maps cut at the size limit were not all seen: with nothing stale in the
+    /// part that was read, the process was not inspected.
+    #[test]
+    fn maps_over_the_limit_do_not_count_as_inspected() {
+        let root = fake_proc();
+        let line = "7f00-7f10 r-xp 00000000 fd:01 1  /usr/lib64/libc.so.6\n";
+        let long = line.repeat(usize::try_from(MAX_MAPS_BYTES).unwrap() / line.len() + 1);
+        add(root.path(), 7, "/usr/bin/big", &long, "big", "");
+        let replaced = format!("{MAPS_OLD_LIB}{long}");
+        add(root.path(), 8, "/usr/bin/old", &replaced, "old", "");
+        let scan = scan_stale(root.path());
+        assert_eq!((scan.inspected, scan.unreadable), (1, 1));
+        assert_eq!(scan.stale[0].pid, 8);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 - `amivuln cve CVE-ID...`: is this host affected? Exit 1 when it is.
 - `amivuln pending`: the updates that close the most risk, ranked.
 - `amivuln services`: check the package behind every running systemd service.
-- `amivuln restart`: processes that still run files an update replaced. Exit 1 when a restart is needed.
+- `amivuln restart`: processes that still run files an update replaced. Exit 1 when a restart is needed, 3 when none was found but not every process could be inspected (run it as root).
 - `amivuln config show | init [--path FILE] | validate`
 - `amivuln cache info | clear`
 - `amivuln completions bash|zsh|fish|elvish|powershell`
@@ -49,11 +49,26 @@
 - 0: finished, nothing at or above `--fail-on`
 - 1: finished, findings at or above `--fail-on`
 - 2: incomplete: a required source was unavailable
-- 3: a target could not be resolved
+- 3: a target or another input could not be resolved or checked
 - 64: usage or configuration error
 - 70: internal error
 
-When several apply, the precedence is 70, 64, 2, 3, 1, 0.
+When several apply, the precedence is 70, 64, 2, 3, 1, 0. `restart` is the
+exception: it exits 1 when it found a process to restart, whatever else it could
+not inspect.
+
+An input that could not be checked (a target, a container, an empty list, a
+component of an SBOM, the package database, a process) always makes the result
+incomplete: `complete` is `false`, the output names the input, and every command
+exits 3, except that `services` does not fail for a running service no package
+owns, as long as another one was checked. `fail_on_incomplete = false` silences
+exit 2 only.
+
+`cve` and `pending` take their inputs from `--packages-from`, `--sbom`,
+`--container`, `--kernel` and `--flatpak`; `restart` reads only the processes of
+the host, and `mcp` takes the inputs of each tool call. A command given an input
+it does not read (`--package`, `--purl`, `--file`, `--pid`, and for `restart`
+and `mcp` the others too, with `--distro` for `mcp`) is a usage error.
 
 ## JSON output (schema version 1)
 

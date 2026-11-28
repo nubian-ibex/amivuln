@@ -47,6 +47,15 @@ struct JsonSuppressedItem<'a> {
     reason: &'a str,
 }
 
+fn unresolved_list(list: &[amivuln_core::Unresolved]) -> Vec<JsonUnresolved<'_>> {
+    list.iter()
+        .map(|u| JsonUnresolved {
+            input: &u.input,
+            reason: &u.reason,
+        })
+        .collect()
+}
+
 fn suppressed_list(m: &'_ Suppressed) -> Vec<JsonSuppressedItem<'_>> {
     m.iter()
         .map(|(id, reason)| JsonSuppressedItem { id, reason })
@@ -340,14 +349,7 @@ pub fn render_json(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
         },
         sources: r.sources.iter().map(source).collect(),
         targets: r.targets.iter().map(target).collect(),
-        unresolved: r
-            .unresolved
-            .iter()
-            .map(|u| JsonUnresolved {
-                input: &u.input,
-                reason: &u.reason,
-            })
-            .collect(),
+        unresolved: unresolved_list(&r.unresolved),
     };
     serde_json::to_writer_pretty(&mut *out, &doc).map_err(crate::write_error)?;
     writeln!(out)
@@ -365,6 +367,8 @@ struct JsonPendingReport<'a> {
     sources: Vec<JsonSource<'a>>,
     summary: JsonPendingSummary,
     updates: Vec<JsonUpdate>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unresolved: Vec<JsonUnresolved<'a>>,
 }
 
 #[derive(Serialize)]
@@ -445,6 +449,7 @@ pub fn render_pending_json(r: &amivuln_core::PendingReport, out: &mut dyn Write)
         complete: r.complete,
         suppressed: suppressed_list(&r.suppressed),
         sources: r.sources.iter().map(source).collect(),
+        unresolved: unresolved_list(&r.unresolved),
         summary: JsonPendingSummary {
             updates: r.updates.len(),
             findings_closed: r.updates.iter().map(|u| u.closes.len()).sum(),
@@ -480,6 +485,8 @@ struct JsonCveReport<'a> {
     suppressed: Vec<JsonSuppressedItem<'a>>,
     sources: Vec<JsonSource<'a>>,
     answers: Vec<JsonCveAnswer>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unresolved: Vec<JsonUnresolved<'a>>,
 }
 
 #[derive(Serialize)]
@@ -521,6 +528,7 @@ pub fn render_cve_json(r: &amivuln_core::CveReport, out: &mut dyn Write) -> io::
         complete: r.complete,
         suppressed: suppressed_list(&r.suppressed),
         sources: r.sources.iter().map(source).collect(),
+        unresolved: unresolved_list(&r.unresolved),
         answers: r
             .answers
             .iter()
@@ -556,6 +564,7 @@ struct JsonRestartReport<'a> {
     tool: Tool<'a>,
     generated_at: &'a str,
     host: Host<'a>,
+    complete: bool,
     inspected: usize,
     unreadable: usize,
     items: Vec<JsonRestartItem<'a>>,
@@ -595,6 +604,7 @@ pub fn render_restart_json(r: &amivuln_core::RestartReport, out: &mut dyn Write)
             os_version: &r.host.os_version,
             arch: &r.host.arch,
         },
+        complete: r.is_complete(),
         inspected: r.inspected,
         unreadable: r.unreadable,
         items: r
@@ -1005,6 +1015,7 @@ mod tests {
                 &std::collections::BTreeMap::new(),
             ),
             without_fix: 2,
+            unresolved: r.unresolved.clone(),
         }
     }
 
@@ -1027,6 +1038,7 @@ mod tests {
                     &std::collections::BTreeMap::new(),
                 ),
                 without_fix: 0,
+                unresolved: Vec::new(),
             };
             let mut buf = Vec::new();
             render_pending_json(&pending, &mut buf).unwrap();
@@ -1044,6 +1056,7 @@ mod tests {
                 suppressed: std::collections::BTreeMap::new(),
                 sources: r.sources.clone(),
                 answers: amivuln_core::cve_answers(&ids, &r.targets, |_| false),
+                unresolved: Vec::new(),
             };
             let mut buf = Vec::new();
             render_cve_json(&cve, &mut buf).unwrap();
@@ -1067,6 +1080,7 @@ mod tests {
         assert_eq!(v["kind"], "pending");
         assert_eq!(v["updates"][0]["target_version"], "1:1.26.3-1.fc41");
         assert_eq!(v["summary"]["without_fix"], 2);
+        assert_eq!(v["unresolved"][0]["input"], "ghost");
 
         let r = report(true);
         let ids = vec![
@@ -1083,6 +1097,7 @@ mod tests {
             suppressed: std::collections::BTreeMap::new(),
             sources: r.sources.clone(),
             answers,
+            unresolved: r.unresolved.clone(),
         };
         let mut buf = Vec::new();
         render_cve_json(&cve, &mut buf).unwrap();
@@ -1094,6 +1109,7 @@ mod tests {
         assert_eq!(v["answers"][0]["state"], "affected");
         assert_eq!(v["answers"][1]["state"], "not_affected");
         assert_eq!(v["answers"][2]["state"], "unknown");
+        assert_eq!(v["unresolved"][0]["input"], "ghost");
     }
 
     #[test]
@@ -1122,6 +1138,7 @@ mod tests {
         );
         assert_eq!(v["items"][0]["pids"], serde_json::json!([10, 11]));
         assert_eq!(v["unreadable"], 2);
+        assert_eq!(v["complete"], false);
     }
 
     #[test]

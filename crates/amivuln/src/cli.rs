@@ -242,7 +242,7 @@ pub enum Command {
     Pending,
     /// Check every running systemd service. Services that are not packaged are listed, not fatal.
     Services,
-    /// Which running processes still use files an update replaced? Exit 1 when a restart is needed.
+    /// Which running processes still use files an update replaced? Exit 1 when a restart is needed, 3 when not every process could be inspected.
     Restart,
     /// Serve read-only tools to AI agents over the Model Context Protocol on stdio.
     Mcp,

@@ -7,43 +7,45 @@
 
 #[cfg(not(feature = "tui"))]
 /// Reports that the `tui` feature is not compiled in.
-pub fn run(_env: &crate::app::Env, err: &mut dyn std::io::Write) -> amivuln_core::ExitCode {
+pub(crate) fn run(
+    _cli: &crate::cli::Cli,
+    _env: &crate::app::Env,
+    err: &mut dyn std::io::Write,
+) -> amivuln_core::ExitCode {
     let _ = writeln!(err, "{}", amivuln_core::i18n::tr("error.tui_feature"));
     amivuln_core::ExitCode::Usage
 }
 
-/// Runs the TUI: scans the host, renders the report, handles keys.
+/// Runs the TUI: scans the host and what the options add to it, renders the
+/// report, handles keys. Exits like `check` when something could not be seen.
 #[cfg(feature = "tui")]
-pub fn run(env: &crate::app::Env, err: &mut dyn std::io::Write) -> amivuln_core::ExitCode {
-    let Ok(cli) = <crate::cli::Cli as clap::Parser>::try_parse_from(vec!["amivuln", "--all"])
-    else {
-        return amivuln_core::ExitCode::Usage;
-    };
+pub(crate) fn run(
+    cli: &crate::cli::Cli,
+    env: &crate::app::Env,
+    err: &mut dyn std::io::Write,
+) -> amivuln_core::ExitCode {
+    use crate::app::usage;
     let (s, _) = match crate::app::settings(&cli.global, env) {
         Ok(v) => v,
-        Err(m) => {
-            let _ = writeln!(
-                err,
-                "{}",
-                amivuln_core::i18n::tr_args("error.line", &[("message", &m)])
-            );
-            return amivuln_core::ExitCode::Usage;
-        }
+        Err(m) => return usage(err, &m),
     };
-    let Ok(eco) = crate::app::host_ecosystem(&cli.global, env) else {
-        return amivuln_core::ExitCode::Usage;
+    let eco = match crate::app::host_ecosystem(&cli.global, env) {
+        Ok(e) => e,
+        Err(m) => return usage(err, &m),
     };
-    let targets = crate::scan::expand_targets(&cli, &[]);
-    let Ok((resolved, unresolved)) = crate::scan::resolve_scope(
-        &cli,
+    let targets = crate::scan::expand_targets(cli, &[]);
+    let (resolved, unresolved) = match crate::scan::resolve_scope(
+        cli,
         &targets,
         true,
         eco,
         s.config.general.exec_version_probe,
-    ) else {
-        return amivuln_core::ExitCode::Usage;
+        &mut Vec::new(),
+    ) {
+        Ok(v) => v,
+        Err(m) => return usage(err, &m),
     };
-    let ev = match crate::scan::evaluate(&cli, &s, env, eco, &resolved, &[], err) {
+    let ev = match crate::scan::evaluate(cli, &s, env, eco, &resolved, &[], err) {
         Ok(v) => v,
         Err(code) => return code,
     };
@@ -55,18 +57,23 @@ pub fn run(env: &crate::app::Env, err: &mut dyn std::io::Write) -> amivuln_core:
         generated_at: jiff::Timestamp::from_second(env.now)
             .map_or_else(|_| "1970-01-01T00:00:00Z".to_owned(), |t| t.to_string()),
         host: crate::app::host_meta(eco),
-        complete: amivuln_core::is_complete(&ev.sources),
+        complete: crate::app::result_complete(&ev.sources, &unresolved),
         suppressed,
         sources: ev.sources,
         targets: ev.targets,
         unresolved,
     };
-    terminal::run(report, err)
+    let conditions = crate::app::run_conditions(&s, &report.sources, !report.unresolved.is_empty());
+    match terminal::run(report, err) {
+        amivuln_core::ExitCode::Success => amivuln_core::exit_code(&conditions),
+        failed => failed,
+    }
 }
 
 #[cfg(feature = "tui")]
 mod terminal {
-    use amivuln_core::{ExitCode, RunReport, Severity, Verdict};
+    use amivuln_core::{ExitCode, RunReport, Severity, SourceStatus, Verdict};
+    use amivuln_report::sanitize_terminal;
     use crossterm::event::{self, Event, KeyCode, KeyEventKind};
     use ratatui::prelude::*;
     use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, Wrap};
@@ -165,8 +172,48 @@ mod terminal {
         ExitCode::Success
     }
 
+    /// What an incomplete run did not see, one line each.
+    fn missing(report: &RunReport) -> Vec<Line<'static>> {
+        let unresolved = report
+            .unresolved
+            .iter()
+            .map(|u| format!("unresolved {}: {}", u.input, u.reason));
+        let failed = report.sources.iter().filter_map(|s| match &s.status {
+            SourceStatus::Failed(why) => Some(format!("source {}: {why}", s.source.as_str())),
+            _ => None,
+        });
+        unresolved
+            .chain(failed)
+            .map(|line| Line::raw(sanitize_terminal(&line)))
+            .collect()
+    }
+
     fn draw(f: &mut Frame<'_>, app: &App) {
         let targets = app.visible();
+        let mut area = f.area();
+        // An empty or short list must not look clean when it may hide something.
+        if !app.report.complete {
+            let lines = missing(&app.report);
+            let height = u16::try_from(lines.len().min(4)).unwrap_or(4) + 2;
+            let parts = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(0), Constraint::Length(height)])
+                .split(area);
+            let title = format!(
+                "INCOMPLETE ({} not checked or failed): do not treat this as clean",
+                lines.len()
+            );
+            f.render_widget(
+                Paragraph::new(lines).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Red))
+                        .title(title),
+                ),
+                parts.get(1).copied().unwrap_or_default(),
+            );
+            area = parts.first().copied().unwrap_or_default();
+        }
 
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
@@ -175,7 +222,7 @@ mod terminal {
                 Constraint::Percentage(35),
                 Constraint::Percentage(35),
             ])
-            .split(f.area());
+            .split(area);
 
         let filter = match (app.kev_only, app.high_only) {
             (true, false) => " KEV only",
@@ -438,6 +485,22 @@ mod terminal {
             assert_eq!(a.selected, 0);
             // An empty list must not panic when drawn.
             let _ = screen(&a);
+        }
+
+        /// An empty or short list must not look clean when something was not
+        /// checked.
+        #[test]
+        fn an_incomplete_run_says_so_on_the_screen() {
+            let mut a = app();
+            assert!(!screen(&a).contains("INCOMPLETE"));
+            a.report.complete = false;
+            a.report.unresolved.push(amivuln_core::Unresolved {
+                input: "--container web".to_owned(),
+                reason: "the runtime could not export".to_owned(),
+            });
+            let text = screen(&a);
+            assert!(text.contains("INCOMPLETE"), "{text}");
+            assert!(text.contains("--container web: the runtime"), "{text}");
         }
 
         #[test]

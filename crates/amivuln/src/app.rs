@@ -10,8 +10,8 @@ use std::time::Duration;
 use amivuln_cache::Cache;
 use amivuln_core::i18n::{tr, tr_args};
 use amivuln_core::{
-    Condition, Ecosystem, ExitCode, FailOn, Finding, HostMeta, Policy, RunReport, exit_code,
-    is_complete,
+    Condition, Ecosystem, ExitCode, FailOn, Finding, HostMeta, PackageRef, Policy, RunReport,
+    SourceReport, Unresolved, exit_code, is_complete,
 };
 use amivuln_report::{Format, RenderOptions, render};
 use amivuln_resolve::parse_os_release;
@@ -369,8 +369,8 @@ fn dispatch(cli: &Cli, env: &Env, stdout: &mut dyn Write, stderr: &mut dyn Write
         Some(Command::Cve { ids }) => crate::commands::cve(cli, ids, env, stdout, stderr),
         Some(Command::Pending) => crate::commands::pending(cli, env, stdout, stderr),
         Some(Command::Services) => crate::commands::services(cli, env, stdout, stderr),
-        Some(Command::Mcp) => mcp_cmd(cli, env, stdout),
-        Some(Command::Tui) => crate::tui::run(env, stderr),
+        Some(Command::Mcp) => mcp_cmd(cli, env, stdout, stderr),
+        Some(Command::Tui) => crate::tui::run(cli, env, stderr),
         Some(Command::Db { action }) => db_cmd(action, &cli.global, env, stdout, stderr),
         Some(Command::Restart) => crate::commands::restart(cli, env, stdout, stderr),
         None => check(cli, &cli.targets, cli.all, env, stdout, stderr),
@@ -721,9 +721,30 @@ pub(crate) fn today(env: &Env) -> String {
 pub(crate) struct CheckMode {
     /// Whole-scope scan: leave out clean targets and total them.
     pub(crate) hide_clean: bool,
-    /// An unresolved target fails the run (exit 3). Off for scans whose
-    /// targets are discovered, such as services, where some are not packages.
-    pub(crate) unresolved_is_fatal: bool,
+    /// The command's own targets were found on the host, not asked for:
+    /// services, where one that no package owns does not fail the run.
+    pub(crate) discovered: bool,
+}
+
+/// True only when every required source answered and every input was checked:
+/// anything else must not read as a clean result.
+pub(crate) fn result_complete(sources: &[SourceReport], unresolved: &[Unresolved]) -> bool {
+    is_complete(sources) && unresolved.is_empty()
+}
+
+/// Whether the inputs that stayed unresolved fail the run (exit 3). Of the
+/// `discovered` targets, one that no package owns (`not_owned`) is listed and
+/// not fatal. Everything else is: an input the user asked for, a lookup that
+/// broke, or discovered targets of which not one could be checked.
+fn unresolved_fails(
+    resolved: &[(String, PackageRef)],
+    unresolved: &[Unresolved],
+    discovered: &[String],
+    not_owned: &[String],
+) -> bool {
+    let tolerated = |input: &String| discovered.contains(input) && not_owned.contains(input);
+    unresolved.iter().any(|u| !tolerated(&u.input))
+        || (!discovered.is_empty() && !resolved.iter().any(|(input, _)| discovered.contains(input)))
 }
 
 fn check(
@@ -736,7 +757,7 @@ fn check(
 ) -> ExitCode {
     let mode = CheckMode {
         hide_clean: all,
-        unresolved_is_fatal: true,
+        discovered: false,
     };
     check_with(cli, subcommand_targets, all, mode, env, out, err)
 }
@@ -773,11 +794,24 @@ pub(crate) fn check_with(
         );
     }
 
-    let (resolved, unresolved) =
-        match resolve_scope(cli, &targets, all, eco, s.config.general.exec_version_probe) {
-            Ok(v) => v,
-            Err(m) => return usage(err, &m),
-        };
+    let mut not_owned = Vec::new();
+    let (resolved, unresolved) = match resolve_scope(
+        cli,
+        &targets,
+        all,
+        eco,
+        s.config.general.exec_version_probe,
+        &mut not_owned,
+    ) {
+        Ok(v) => v,
+        Err(m) => return usage(err, &m),
+    };
+    let discovered = if mode.discovered {
+        subcommand_targets
+    } else {
+        &[]
+    };
+    let fatal = unresolved_fails(&resolved, &unresolved, discovered, &not_owned);
     let ev = match evaluate(cli, &s, env, eco, &resolved, &[], err) {
         Ok(v) => v,
         Err(code) => return code,
@@ -797,7 +831,7 @@ pub(crate) fn check_with(
         generated_at: jiff::Timestamp::from_second(env.now)
             .map_or_else(|_| "1970-01-01T00:00:00Z".to_owned(), |t| t.to_string()),
         host: host_meta(eco),
-        complete: is_complete(&sources),
+        complete: result_complete(&sources, &unresolved),
         suppressed,
         sources,
         targets: targets_out,
@@ -826,7 +860,7 @@ pub(crate) fn check_with(
     warn_unjudged(cli, &s, &judged, err);
     let violated = s.policy.violated_by(&judged);
     maybe_notify(&report, &s, violated, err);
-    exit_for(&report, &s, mode)
+    exit_for(&report, &s, fatal)
 }
 
 /// Says on stderr when `--fail-on` passes over findings only because no source
@@ -865,19 +899,30 @@ fn policy_findings(report: &RunReport, s: &Settings) -> Vec<Finding> {
     }
 }
 
-fn exit_for(report: &RunReport, s: &Settings, mode: CheckMode) -> ExitCode {
-    let mut conditions = Vec::new();
-    if !report.complete && s.config.policy.fail_on_incomplete {
-        conditions.push(Condition::Incomplete);
-    }
-    if mode.unresolved_is_fatal && !report.unresolved.is_empty() {
-        conditions.push(Condition::Unresolved);
-    }
+fn exit_for(report: &RunReport, s: &Settings, unresolved: bool) -> ExitCode {
+    let mut conditions = run_conditions(s, &report.sources, unresolved);
     let findings: Vec<Finding> = policy_findings(report, s);
     if s.policy.violated_by(&findings) {
         conditions.push(Condition::Violation);
     }
     exit_code(&conditions)
+}
+
+/// What a run could not see: a required source (exit 2) and, when
+/// `unresolved`, an input (exit 3).
+pub(crate) fn run_conditions(
+    s: &Settings,
+    sources: &[SourceReport],
+    unresolved: bool,
+) -> Vec<Condition> {
+    let mut conditions = Vec::new();
+    if !is_complete(sources) && s.config.policy.fail_on_incomplete {
+        conditions.push(Condition::Incomplete);
+    }
+    if unresolved {
+        conditions.push(Condition::Unresolved);
+    }
+    conditions
 }
 
 pub(crate) fn host_meta(eco: Ecosystem) -> HostMeta {
@@ -912,7 +957,15 @@ pub(crate) fn host_meta(eco: Ecosystem) -> HostMeta {
 /// Runs `amivuln mcp`: reads requests from stdin, answers on `stdout`. Each
 /// tool call re-enters [`run`] with a fixed command line and the settings
 /// that make sense for an agent (`--config`, `--offline`, `--no-cache`).
-fn mcp_cmd(cli: &Cli, env: &Env, stdout: &mut dyn Write) -> ExitCode {
+fn mcp_cmd(cli: &Cli, env: &Env, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
+    // Each tool names its own inputs; one given here would be dropped.
+    let mut unread = crate::commands::host_inputs(&cli.global);
+    if cli.global.distro.is_some() {
+        unread.push("--distro");
+    }
+    if let Err(m) = crate::commands::refuse_unread("mcp", &unread) {
+        return usage(stderr, &m);
+    }
     let mut forwarded: Vec<String> = Vec::new();
     if let Some(c) = &cli.global.config {
         forwarded.extend(["--config".to_owned(), c.display().to_string()]);
@@ -944,6 +997,41 @@ fn mcp_cmd(cli: &Cli, env: &Env, stdout: &mut dyn Write) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn missed(input: &str) -> amivuln_core::Unresolved {
+        amivuln_core::Unresolved {
+            input: input.to_owned(),
+            reason: "why".to_owned(),
+        }
+    }
+
+    /// `services` lists a service no package owns without failing; an input the
+    /// user asked for, a broken lookup, or no service checked at all do fail.
+    #[test]
+    fn only_a_service_no_package_owns_is_not_fatal() {
+        let pkg = amivuln_resolve::from_name_version(Ecosystem::Fedora(44), "a", "1-1").unwrap();
+        let checked = [("a.service".to_owned(), pkg)];
+        let units = ["a.service".to_owned(), "own.service".to_owned()];
+        let owned = ["own.service".to_owned()];
+        let fails = |unresolved: &[amivuln_core::Unresolved]| {
+            unresolved_fails(&checked, unresolved, &units, &owned)
+        };
+        assert!(!fails(&[]));
+        assert!(!fails(&[missed("own.service")]));
+        // Another kind of failure of a service, and an input the user named.
+        assert!(fails(&[missed("slow.service")]));
+        assert!(fails(&[missed("own.service"), missed("--container web")]));
+        // Not one service was checked.
+        assert!(unresolved_fails(
+            &[],
+            &[missed("own.service")],
+            &units,
+            &owned
+        ));
+        // `check`: every target was asked for.
+        assert!(unresolved_fails(&checked, &[missed("ghost")], &[], &owned));
+        assert!(!unresolved_fails(&checked, &[], &[], &[]));
+    }
 
     /// A release written with a leading zero keeps it: this is the string a
     /// consumer of the JSON compares with /etc/os-release.
