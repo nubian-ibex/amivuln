@@ -74,8 +74,8 @@ How a target is identified, and what the data can and cannot show:
 - **Arch Linux.** The host is read through `pacman`. Data: the Arch Security Tracker, which also lists vulnerable packages with no fix. EndeavourOS is read the same way, because it installs Arch's packages from Arch's repositories; the few packages of its own repository are not in the tracker, so nothing is said about them. Other derivatives are not recognised through `ID_LIKE`: ones that rebuild or delay packages would be judged wrongly. The report names the system `arch`.
 - **Red Hat Enterprise Linux 8, 9 and 10.** The host is read through `rpm`; UBI containers work. Data: OSV's Red Hat ecosystem, plus the unfixed CVEs of Red Hat's OVAL file on RHEL 8 and 9 (see below); RHEL 10 stays a lower bound. RHEL 10 is judged by its minor release (ADR-0017), read from `VERSION_ID` or given as `--distro rhel:10.2`: that minor and the later ones are asked, so a host on an earlier minor can be shown a fix only a later one ships, and a RHEL 10 given without a minor is incomplete. The Extended Update Support streams are not read.
 - **Rocky Linux and AlmaLinux 8 and 9.** The host is read through `rpm`. Data: OSV, plus the unfixed CVEs of Red Hat's OVAL file for the same release (see below), because both rebuild Red Hat's sources. OSV files many Rocky Linux advisories under the source package, so both names are asked (ADR-0018): a Rocky Linux package given without its source, as with `name@version` or a purl without an `upstream` qualifier, is shown with what is found and is incomplete. A fix built for a module stream is not applied to a RHEL, Rocky Linux or AlmaLinux package installed outside a module. A package of a module stream also gets the unfixed CVEs of that stream, read from the rpm database or the SBOM, and is incomplete without it (ADR-0020); the fixes of one stream are not told apart from another's. A fix Red Hat shipped that the rebuild has not yet is in neither, so it stays invisible until the rebuild's own advisory exists.
-- **Debian and Ubuntu.** The host is read from `/var/lib/dpkg` (nothing is run); containers, `--packages-from` lists, SBOMs and `name@version` work too, with the source package's name where the input cannot state it (ADR-0019). Advisories name source packages and their versions, so those are what is compared (the `Source:` field, a purl's `upstream` qualifier or Trivy's source properties), and a signed kernel image is judged as the kernel it was built from (`Built-Using:`). Data: OSV, which also lists open issues (reported as affected with no fix version). An advisory can cover several packages: only a fix that names the package counts, and a package the advisory lists without a fix is affected with none. An Ubuntu interim release (an October release, or April of an odd year) is supported for nine months: after that it gets no new advisories, so its result keeps what OSV still holds but is marked incomplete (exit 2). A release OSV holds no data for is incomplete too, never clean.
-- **openSUSE Leap 15.x and 16.0, and Tumbleweed.** The host is read through
+- **Debian and Ubuntu.** The host is read from `/var/lib/dpkg` (nothing is run); containers, `--packages-from` lists, SBOMs and `name@version` work too, with the source package's name where the input cannot state it (ADR-0019). Advisories name source packages and their versions, so those are what is compared (the `Source:` field, a purl's `upstream` qualifier or Trivy's source properties), and a signed kernel image is judged as the kernel it was built from (`Built-Using:`). Data: OSV, which also lists open issues (reported as affected with no fix version). An advisory can cover several packages: only a fix that names the package counts, and a package the advisory lists without a fix is affected with none. A release past its support is incomplete (see [Releases past their support](#releases-past-their-support)). A release OSV holds no data for is incomplete too, never clean.
+- **openSUSE Leap 15.x and 16.x, and Tumbleweed.** The host is read through
   `rpm`, and containers work. Data: OSV, keyed by the *source* package (the
   library `libopenssl3` is built from `openssl-3`): amivuln reads the source
   name from the rpm database or an SBOM, and a package list has to give the
@@ -100,6 +100,38 @@ How a target is identified, and what the data can and cannot show:
   NVD for the upstream version of each component with the builder's own `patches`
   and `ignored` lists applied. Slow and rate limited; see the guide.
 - **Go modules and Rust crates** found in binaries, through OSV.
+
+## Releases past their support
+
+A distributor stops publishing security data for a release when its support
+ends, and what was published before keeps answering. So when today (UTC) is
+after the last day covered, the distribution source of the run is `failed`, its
+detail names each such release with the date, and the result is incomplete (exit
+2 under the default policy). The findings are still listed: they are a lower
+bound. This applies to hosts, containers, SBOMs, package lists, `name@version`
+and purls (ADR-0022).
+
+- **Debian**: the end of LTS. Debian 11 ended on 2026-08-31. Extended LTS (ELTS)
+  data is not read.
+- **Ubuntu**: the end of standard security maintenance of an LTS release (20.04
+  ended on 2025-05-29), and nine months for an interim release (an October
+  release, or April of an odd year). Ubuntu Pro (ESM) data is not read, whatever
+  the version of a package says.
+- **Alpine**: the end of the `main` repository (3.20 ended on 2026-04-01). The
+  `community` repository ends sooner, and that is not judged.
+- **openSUSE Leap**: the end of openSUSE's own maintenance (15.6 ended on
+  2026-04-30).
+- **Fedora**: the end of life Fedora had published when this version of amivuln
+  was built. Fedora moves the date when a later release slips: a release can then
+  read as incomplete for those weeks, until amivuln is updated.
+- **Red Hat Enterprise Linux, Rocky Linux and AlmaLinux**: the end of
+  maintenance support of the major release (8 ends on 2029-05-31). Red Hat's
+  Extended Life Cycle Support data is not read.
+- **Arch, Gentoo and openSUSE Tumbleweed** are rolling and never judged by date.
+
+A release older than every date amivuln has is past its support; one newer than
+all of them is not judged by date. Every date and its source is in
+[ADR-0022](https://github.com/nubian-ibex/amivuln/blob/main/docs/adr/0022-releases-past-support.md).
 
 ## Planned
 
