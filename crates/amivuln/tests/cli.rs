@@ -1963,6 +1963,76 @@ async fn opensuse_packages_are_judged_by_the_advisories_of_their_source() {
     assert_eq!(v["targets"][0]["findings"], serde_json::json!([]), "{v}");
 }
 
+/// No GLSA covers a kernel package any more: one in scope makes the result
+/// incomplete and is named, while the packages around it are judged as before.
+#[test]
+fn a_gentoo_kernel_is_never_read_as_clean() {
+    let home = tempfile::tempdir().unwrap();
+    let glsa = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/glsa");
+    let cfg = home.path().join("cfg.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "[sources.distro]\npath = \"{}\"\nrequired = false\n[sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+            glsa.display()
+        ),
+    )
+    .unwrap();
+    let inv = home.path().join("inv.txt");
+    let ask = |list: &str, command: &[&str]| {
+        std::fs::write(&inv, list).unwrap();
+        let out = Command::cargo_bin("amivuln")
+            .unwrap()
+            .env_clear()
+            .env("HOME", home.path())
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env("PATH", "/nonexistent")
+            .args(command)
+            .args(["--config"])
+            .arg(&cfg)
+            .args(["--packages-from"])
+            .arg(&inv)
+            .args(["--distro", "gentoo", "-f", "json"])
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), report)
+    };
+    let list = "sys-kernel/gentoo-sources@6.12.41\nsys-kernel/linux-argent@6.12.115\ndev-python/joblib@1.1.0\n";
+    for command in [&[][..], &["pending"], &["cve", "CVE-2024-1086"]] {
+        let (code, v) = ask(list, command);
+        assert_eq!(code, Some(2), "{command:?} {v}");
+        assert_eq!(v["complete"], false, "{v}");
+        let source = &v["sources"][0];
+        assert_eq!(source["id"], "glsa");
+        assert_eq!(source["status"], "failed", "{v}");
+        let detail = source["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("sys-kernel/gentoo-sources 6.12.41")
+                && detail.contains("sys-kernel/linux-argent 6.12.115")
+                && !detail.contains("joblib"),
+            "{detail}"
+        );
+    }
+    // What the advisories do say is still reported.
+    let (_, v) = ask(list, &[]);
+    assert!(
+        v["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["findings"][0]["id"] == "CVE-2022-21797"),
+        "{v}"
+    );
+    // Neither a virtual, the headers, the firmware nor the tools are kernels.
+    let (code, v) = ask(
+        "sys-kernel/linux-headers@6.18\nsys-kernel/linux-firmware@20261019\nsys-kernel/dracut@112\nsys-kernel/genkernel@4.3.17\nsys-kernel/genkernel-next@68\nsys-kernel/installkernel@70-r1\nvirtual/linux-sources@3-r13\nvirtual/dist-kernel@6.12.41\n",
+        &[],
+    );
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+}
+
 /// A Gentoo list is judged by the GLSAs of a directory, offline, per slot; and
 /// without the advisories the result is incomplete, never clean.
 #[test]

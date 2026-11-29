@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Loading each advisory and enrichment source, with its status.
 
+use super::inputs::KERNEL_INPUT;
 use super::unpatched::merge_reports;
 use super::{
     ArchTracker, Config, DistroData, Duration, Ecosystem, EpssScores, FetchCtx, FetchError,
@@ -362,6 +363,52 @@ fn load_glsa(f: &Fetcher<'_>, cfg: &Config) -> (Option<DistroData>, SourceReport
         Some(DistroData::Glsa(data)),
         report_of(SourceId::Glsa, required, status, age),
     )
+}
+
+/// Most kernel packages named in the detail of the GLSA source.
+const MAX_NAMED_KERNELS: usize = 10;
+
+/// Fails the GLSA source when a Gentoo kernel is in scope: no advisory covers
+/// one, so its empty list of findings must not read as clean (ADR-0031). The
+/// owner of the running kernel is one whatever its name is.
+pub(super) fn flag_unjudged_kernels(
+    sources: &mut [SourceReport],
+    resolved: &[(String, PackageRef)],
+) {
+    let kernels: std::collections::BTreeSet<String> = resolved
+        .iter()
+        .filter(|(input, p)| {
+            p.ecosystem == Ecosystem::Gentoo
+                && (input.starts_with(KERNEL_INPUT)
+                    || amivuln_sources::glsa::is_kernel_package(&p.name))
+        })
+        .map(|(_, p)| format!("{} {}", p.name, p.version))
+        .collect();
+    if kernels.is_empty() {
+        return;
+    }
+    let named: Vec<&str> = kernels
+        .iter()
+        .take(MAX_NAMED_KERNELS)
+        .map(String::as_str)
+        .collect();
+    let more = match kernels.len() - named.len() {
+        0 => String::new(),
+        n => format!(" (and {n} more)"),
+    };
+    let why = format!(
+        "no GLSA has covered a kernel package since 2004, so these are not judged and the result is not complete: {}{more}",
+        named.join(", ")
+    );
+    // A disabled source stays as the user left it.
+    for report in sources
+        .iter_mut()
+        .filter(|r| r.source == SourceId::Glsa && !matches!(r.status, SourceStatus::Skipped(_)))
+    {
+        // An earlier failure, a missing tree for one, keeps its own reason.
+        report.status = worse(report.status.clone(), SourceStatus::Failed(why.clone()));
+        report.required = true;
+    }
 }
 
 /// Most CVEs looked up for mitigations in one run.

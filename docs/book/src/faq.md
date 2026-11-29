@@ -24,6 +24,11 @@ Upgrade to a supported release. Extended support (Debian ELTS, Ubuntu Pro, Red
 Hat ELS) is not read, so a system that has it reads the same way. If the date is
 wrong, for example because Fedora moved it, update amivuln or open an issue.
 
+**On Gentoo every full scan is INCOMPLETE.** The detail of the `glsa` source
+names the installed kernel packages: no GLSA has covered a kernel since 2004, so
+nothing can be said about them. The findings of the other packages are as usual.
+Follow the kernel's own security releases for them.
+
 **Why is a package "unverified"?** The distribution has no statement about it.
 It is listed apart and does not fail a build unless you pass `--strict`.
 
