@@ -3481,3 +3481,219 @@ async fn an_empty_list_or_sbom_is_never_read_as_clean() {
         assert_eq!(v["unresolved"][0]["input"], flag, "{v}");
     }
 }
+
+/// Whether the bytes of `file` hold `needle`.
+fn file_holds(file: &Path, needle: &str) -> bool {
+    std::fs::read(file)
+        .unwrap()
+        .windows(needle.len())
+        .any(|w| w == needle.as_bytes())
+}
+
+/// Everything a run printed.
+fn printed(o: &std::process::Output) -> String {
+    format!("{}{}", stdout(o), String::from_utf8_lossy(&o.stderr))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_show_hides_credentials_and_keeps_hosts() {
+    use std::fmt::Write as _;
+    let server = MockServer::start().await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let url = |name: &str| format!("https://FAKEUSER:FAKEPASS@{name}.example/x?t=FAKEQUERY");
+    let mut config = format!(
+        "[network]\nproxy = \"{}\"\n[notify]\nwebhook = \"https://hooks.example/FAKEPATH\"\n",
+        url("proxy")
+    );
+    let mut hosts = vec!["proxy".to_owned(), "hooks".to_owned()];
+    for source in [
+        "distro",
+        "kev",
+        "epss",
+        "osv",
+        "nvd",
+        "mitigations",
+        "rhel_unpatched",
+    ] {
+        let host = source.replace('_', "-");
+        let mirror = format!("{host}-mirror");
+        writeln!(config, "[sources.{source}]\nurl = \"{}\"", url(&host)).unwrap();
+        hosts.push(host);
+        if source != "mitigations" {
+            writeln!(config, "fallback = [\"{}\"]", url(&mirror)).unwrap();
+            hosts.push(mirror);
+        }
+    }
+    let file = sb.path().join("secrets.toml");
+    std::fs::write(&file, config).unwrap();
+    let mut cmd = sb.cmd_opts(false);
+    cmd.arg("--config").arg(&file);
+    let out = run(cmd, vec!["config", "show"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    let shown = printed(&out);
+    assert!(!shown.contains("FAKE"), "{shown}");
+    for host in hosts {
+        assert!(
+            shown.contains(&format!("{host}.example")),
+            "{host}: {shown}"
+        );
+    }
+    // What is shown is still a configuration, and says why it differs.
+    assert!(shown.contains("# hidden values"), "{shown}");
+    std::fs::write(&file, stdout(&out)).unwrap();
+    let mut cmd = sb.cmd_opts(false);
+    cmd.arg("--config").arg(&file);
+    let again = run(cmd, vec!["config", "validate"]).await;
+    assert_eq!(again.status.code(), Some(0), "{}", printed(&again));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_url_given_as_a_database_is_not_repeated_with_its_secrets() {
+    let server = MockServer::start().await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    for args in [
+        vec!["db", "pull", "http://u:FAKE@db.example/db.tar.zst?sig=FAKE"],
+        vec![
+            "db",
+            "verify",
+            "https://u:FAKE@db.example/db.tar.zst?sig=FAKE",
+        ],
+        vec![
+            "db",
+            "info",
+            "https://u:FAKE@db.example/db.tar.zst?sig=FAKE",
+        ],
+    ] {
+        let out = run(sb.cmd(), args.clone()).await;
+        let text = printed(&out);
+        assert_eq!(out.status.code(), Some(64), "{args:?}: {text}");
+        assert!(!text.contains("FAKE"), "{args:?}: {text}");
+        assert!(text.contains("db.example"), "{args:?}: {text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configuration_error_does_not_reach_an_mcp_client_with_secrets() {
+    let server = MockServer::start().await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let file = sb.path().join("secrets.toml");
+    std::fs::write(
+        &file,
+        "[sources.kev]\nurl = \"http://u:FAKE@mirror.example/kev.json\"\n",
+    )
+    .unwrap();
+    let mut cmd = sb.cmd_opts(false);
+    cmd.arg("--config").arg(&file).arg("mcp").write_stdin(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"needs_restart\"}}\n",
+    );
+    let out = run(cmd, Vec::new()).await;
+    let text = printed(&out);
+    assert!(!text.contains("FAKE"), "{text}");
+    assert!(text.contains("mirror.example"), "{text}");
+}
+
+/// Credentials in a source URL are sent to that source and written nowhere:
+/// the offline database is a file that is handed to other machines.
+#[tokio::test(flavor = "multi_thread")]
+async fn url_secrets_stay_out_of_the_cache_and_the_offline_database() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/arch.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(ARCH_JSON))
+        .mount(&server)
+        .await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let secret = server.uri().replace("http://", "http://FAKEUSER:FAKEPASS@");
+    let file = sb.path().join("secrets.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "[network]\nallow_insecure_http = true\n\
+             [sources.distro]\nurl = \"{secret}/arch.json?token=FAKETOKEN\"\n\
+             [sources.kev]\nurl = \"{secret}/kev.json\"\n\
+             [sources.epss]\nurl = \"{secret}/epss\"\n"
+        ),
+    )
+    .unwrap();
+    let data = sb.path().join("data");
+    let amivuln = |extra: &[&str]| {
+        let mut cmd = sb.cmd_opts(false);
+        cmd.env("XDG_DATA_HOME", &data)
+            .current_dir(sb.path())
+            .arg("--config")
+            .arg(&file)
+            .args(extra);
+        cmd
+    };
+    let scan = ["djvulibre@3.5.28-6", "--distro", "arch", "-f", "json"];
+    let first = run(amivuln(&scan), Vec::new()).await;
+    assert_eq!(first.status.code(), Some(0), "{}", printed(&first));
+    assert_eq!(json(&first)["complete"], true);
+    assert!(!printed(&first).contains("FAKE"), "{}", printed(&first));
+    let cache = sb.path().join("cache/amivuln/cache.sqlite");
+    assert!(!file_holds(&cache, "FAKE"));
+
+    // An entry as an earlier version wrote it, secret and all.
+    amivuln_cache::Cache::open(&cache)
+        .unwrap()
+        .put(
+            "http://u:FAKEOLD@old.example/kev.json",
+            b"{}",
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+    let built = run(
+        amivuln(&["db", "build", "--archive", "offline.tar.zst"]),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(built.status.code(), Some(0), "{}", printed(&built));
+    let pulled = run(amivuln(&["db", "pull", "offline.tar.zst"]), Vec::new()).await;
+    assert_eq!(pulled.status.code(), Some(0), "{}", printed(&pulled));
+    let installed = data.join("amivuln/offline/db.sqlite");
+    assert!(!file_holds(&installed, "FAKE"));
+
+    // The database alone still answers for the same configuration.
+    std::fs::remove_file(&cache).unwrap();
+    let mut offline = scan.to_vec();
+    offline.push("--offline");
+    let again = run(amivuln(&offline), Vec::new()).await;
+    let report = json(&again);
+    assert_eq!(report["complete"], true, "{}", printed(&again));
+    assert_eq!(report["targets"], json(&first)["targets"]);
+}
+
+/// Without a secret a cache key is the URL, as it was before, so a database
+/// built by an earlier version still answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cache_keys_of_plain_urls_do_not_change() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/arch.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(ARCH_JSON))
+        .mount(&server)
+        .await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/arch.json");
+    let out = run(sb.cmd(), vec!["djvulibre@3.5.28-6", "--distro", "arch"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    let keys = std::cell::RefCell::new(Vec::new());
+    amivuln_cache::Cache::open(&sb.path().join("cache/amivuln/cache.sqlite"))
+        .unwrap()
+        .forget(|k| {
+            keys.borrow_mut().push(k.to_owned());
+            false
+        })
+        .unwrap();
+    let keys = keys.into_inner();
+    for want in ["/arch.json", "/kev.json", "/epss?cve=CVE-"] {
+        let want = format!("{}{want}", server.uri());
+        assert!(
+            keys.iter().any(|k| k.starts_with(&want)),
+            "{want}: {keys:?}"
+        );
+    }
+}

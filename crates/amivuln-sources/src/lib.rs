@@ -18,6 +18,7 @@ pub mod http;
 pub mod kev;
 pub mod nvd;
 pub mod osv;
+pub mod redact;
 pub mod redhat;
 pub mod redhat_oval;
 pub mod resilience;

@@ -3,6 +3,7 @@
 //! Resolving targets, fetching sources and evaluating packages. Shared by
 //! `check`, `cve`, `pending` and the other commands that need findings.
 
+use amivuln_sources::redact;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -133,7 +134,12 @@ impl Fetcher<'_> {
         }
     }
 
+    /// `url` from the cache or the network. Its cache key holds no secret.
     async fn get(&self, url: &str) -> Result<Fetched, FetchError> {
+        self.get_as(&redact::key(url), url).await
+    }
+
+    async fn get_as(&self, key: &str, url: &str) -> Result<Fetched, FetchError> {
         fetch_cached_body(
             &FetchCtx {
                 http: self.http,
@@ -143,7 +149,7 @@ impl Fetcher<'_> {
                 offline: self.offline,
                 offline_db: self.offline_db,
             },
-            url,
+            key,
             url,
             None,
         )

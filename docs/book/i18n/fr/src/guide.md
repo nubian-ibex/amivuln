@@ -279,8 +279,13 @@ user_agent_suffix = "team-sre"
 `ca_file` ajoute des racines de confiance à celles intégrées (PEM, 1 Mio au
 plus). `user_agent_suffix` est ajouté au `User-Agent` et c'est le seul texte
 propre à l'hôte qui puisse quitter la machine, uniquement si vous le définissez.
-L'URL d'un proxy peut contenir des identifiants ; amivuln ne l'affiche jamais.
 Pour utiliser plutôt un miroir interne, définissez `sources.<nom>.url`.
+
+Une URL de proxy ou de source peut contenir des identifiants. amivuln les envoie
+à ce serveur et les masque, avec toute requête, partout où il affiche l'URL,
+`config show` compris ; d'un webhook, il n'affiche que l'hôte. Un secret écrit
+dans le chemin d'une URL de proxy ou de source n'est pas reconnu comme tel : ne
+l'y mettez pas.
 
 ## Pour les agents d'IA : le serveur MCP
 
@@ -379,6 +384,12 @@ d'elle et signale ces sources comme `stale`, si bien qu'un hôte isolé produit
 les mêmes formes de rapport avec des codes de sortie qui respectent toujours
 `--fail-on`. `amivuln db verify` se termine avec le code 65 quand une archive
 est altérée ; un `db pull` régressif se termine aussi avec 65.
+
+Ni les clés du cache ni la base ne contiennent les identifiants ou la requête
+d'une URL de source. Les versions jusqu'à la 1.3.1 les y écrivaient :
+reconstruisez une telle base avec une version plus récente et remplacez les
+secrets de toute base qui a été transmise. `amivuln cache clear` les retire du
+cache.
 
 La signature n'est volontairement pas intégrée : générez la clé du projet avec
 l'outil `minisign` et signez en dehors d'amivuln

@@ -237,13 +237,36 @@ impl Cache {
         )?)
     }
 
-    /// Removes every entry.
+    /// Removes the entries whose key `unwanted` picks, and rebuilds the file so
+    /// that nothing removed, now or earlier, can be read from it.
+    ///
+    /// # Errors
+    ///
+    /// Fails on SQLite errors.
+    pub fn forget(&self, unwanted: impl Fn(&str) -> bool) -> Result<usize, CacheError> {
+        let keys = self
+            .conn
+            .prepare("SELECT key FROM http_cache")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut removed = 0;
+        for key in keys.iter().filter(|k| unwanted(k)) {
+            removed += self
+                .conn
+                .execute("DELETE FROM http_cache WHERE key = ?1", [key])?;
+        }
+        self.conn.execute_batch("VACUUM")?;
+        Ok(removed)
+    }
+
+    /// Removes every entry and rebuilds the file, so that none of them can be
+    /// read from it.
     ///
     /// # Errors
     ///
     /// Fails on SQLite errors.
     pub fn clear(&self) -> Result<(), CacheError> {
-        self.conn.execute("DELETE FROM http_cache", [])?;
+        self.conn.execute_batch("DELETE FROM http_cache; VACUUM")?;
         Ok(())
     }
 
@@ -380,6 +403,51 @@ mod tests {
         let c = cache();
         c.put("k", b"b", None, None, 5000).unwrap();
         assert!(matches!(c.get("k", 10, POLICY).unwrap(), Lookup::Fresh(_)));
+    }
+
+    /// Whether the bytes of the file hold `needle`.
+    fn on_disk(path: &Path, needle: &str) -> bool {
+        std::fs::read(path)
+            .unwrap()
+            .windows(needle.len())
+            .any(|w| w == needle.as_bytes())
+    }
+
+    /// A cache on disk with a key that holds `FAKESECRET`, already deleted once
+    /// so that a copy of it sits in the free pages, and written again.
+    fn with_a_secret(dir: &Path) -> (std::path::PathBuf, Cache) {
+        let path = dir.join("cache.sqlite");
+        let c = Cache::open(&path).unwrap();
+        for i in 0..200 {
+            let key = format!("https://FAKESECRET{i}@mirror.example/{i}");
+            c.put(&key, &[b'x'; 100], None, None, 0).unwrap();
+        }
+        c.prune(10_000, 1).unwrap();
+        c.put("https://FAKESECRET@m/x", b"b", None, None, 10_000)
+            .unwrap();
+        c.put("plain", b"kept", None, None, 10_000).unwrap();
+        assert!(on_disk(&path, "FAKESECRET"));
+        (path, c)
+    }
+
+    #[test]
+    fn forgotten_keys_leave_no_trace_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, c) = with_a_secret(dir.path());
+        assert_eq!(c.forget(|k| k.contains("FAKESECRET")).unwrap(), 1);
+        assert!(matches!(
+            c.get("plain", 10_000, POLICY).unwrap(),
+            Lookup::Fresh(_)
+        ));
+        assert!(!on_disk(&path, "FAKESECRET"));
+    }
+
+    #[test]
+    fn a_cleared_cache_leaves_no_trace_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, c) = with_a_secret(dir.path());
+        c.clear().unwrap();
+        assert!(!on_disk(&path, "FAKESECRET"));
     }
 
     #[test]

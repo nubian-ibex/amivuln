@@ -277,8 +277,13 @@ user_agent_suffix = "team-sre"
 `ca_file` añade raíces de confianza a las incorporadas (PEM, como máximo
 1 MiB). `user_agent_suffix` se añade al `User-Agent` y es el único texto
 específico del host que puede salir de la máquina, solo cuando usted lo define.
-La URL de un proxy puede llevar credenciales; amivuln nunca la imprime. Para
-usar en su lugar un espejo interno, defina `sources.<name>.url`.
+Para usar en su lugar un espejo interno, defina `sources.<name>.url`.
+
+Una URL de proxy o de fuente puede llevar credenciales. amivuln las envía a ese
+servidor y las oculta, junto con cualquier query, dondequiera que muestre la
+URL, incluido `config show`; de un webhook muestra solo el host. Un secreto
+escrito en la ruta de una URL de proxy o de fuente no se reconoce como tal, así
+que no lo ponga ahí.
 
 ## Para agentes de IA: el servidor MCP
 
@@ -374,6 +379,12 @@ fuentes como `stale`, de modo que un host aislado de la red produce los mismos
 formatos de informe con códigos de salida que siguen respetando `--fail-on`.
 `amivuln db verify` sale con 65 cuando un archivo ha sido manipulado; un
 `db pull` regresivo también sale con 65.
+
+Ni las claves de la caché ni la base de datos guardan las credenciales ni la
+query de una URL de fuente. Las versiones hasta la 1.3.1 las escribían allí:
+genere de nuevo esa base con una versión más reciente y sustituya los secretos de
+cualquiera que se haya entregado. `amivuln cache clear` los elimina de la
+caché.
 
 La firma deliberadamente no está incorporada: genere la clave del proyecto con
 la herramienta `minisign` y firme fuera de amivuln

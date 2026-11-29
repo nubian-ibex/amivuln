@@ -9,6 +9,7 @@ use super::{
     Updateinfo, cpu_arch, describe, fetch_cached_body, host_source_id, load_host_distro, load_osv,
     report_of, updateinfo_location, worse,
 };
+use amivuln_sources::redact;
 
 /// Default endpoints.
 pub(super) const ARCH_URL: &str = "https://security.archlinux.org/issues/all.json";
@@ -516,8 +517,9 @@ pub(super) async fn load_epss(
     let mut age = Duration::ZERO;
     let mut merged: Vec<EpssScores> = Vec::new();
     for batch in cves.chunks(EPSS_BATCH) {
-        let url = format!("{base}?cve={}", batch.join(","));
-        match f.get(&url).await {
+        let query = format!("?cve={}", batch.join(","));
+        let key = format!("{}{query}", redact::key(&base));
+        match f.get_as(&key, &format!("{base}{query}")).await {
             Ok(d) => match EpssScores::parse(&d.body) {
                 Ok(s) => {
                     merged.push(s);

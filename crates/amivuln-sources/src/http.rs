@@ -881,6 +881,44 @@ mod resilience_tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 5);
     }
 
+    #[tokio::test]
+    async fn a_refused_url_is_named_without_its_credentials() {
+        let client = HttpClient::new(HttpConfig::default()).unwrap();
+        let err = client
+            .get(
+                "http://FAKEUSER:FAKEPASS@mirror.example/x?t=FAKE",
+                &Validators::default(),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("FAKE"), "{err}");
+        assert!(err.contains("mirror.example"), "{err}");
+    }
+
+    /// A download cut short fails while the body is read, the one place where
+    /// the error of the transport reaches the caller.
+    #[tokio::test]
+    async fn a_broken_download_does_not_repeat_the_url() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/FAKEPATH?sig=FAKESIG",
+            listener.local_addr().unwrap()
+        );
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nshort")
+                .unwrap();
+        });
+        let client = HttpClient::new(base()).unwrap();
+        let err = client.download(&url, &mut Vec::new()).await.unwrap_err();
+        server.join().unwrap();
+        assert!(!err.to_string().contains("FAKE"), "{err}");
+    }
+
     #[test]
     fn an_error_is_shown_with_its_causes() {
         #[derive(Debug)]
