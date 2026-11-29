@@ -14,11 +14,11 @@ use amivuln_core::{
 use amivuln_sources::http::{Response, Validators};
 use amivuln_sources::redhat_oval::UnpatchedIndex;
 
-use super::{Config, Duration, Ecosystem, Fetcher, report_of};
+use super::{Config, Duration, Ecosystem, Fetcher, PackageRef, report_of};
 
 const REDHAT_DATA_URL: &str = "https://security.access.redhat.com";
 
-/// Where Red Hat publishes the file for a release; none exists for RHEL 10.
+/// Where Red Hat publishes the file for a release; none exists for release 10.
 fn oval_url(base: &str, release: u16) -> String {
     let base = base.trim_end_matches('/');
     format!("{base}/data/oval/v2/RHEL{release}/rhel-{release}-including-unpatched.oval.xml.bz2")
@@ -91,6 +91,32 @@ pub(super) fn stream_unknown(reports: &[TargetReport], release: u16) -> bool {
     })
 }
 
+/// Why release `release` has no list, naming each distribution among the
+/// packages that is judged by it.
+fn no_list(packages: &[(String, PackageRef)], release: u16) -> String {
+    let rebuilds: std::collections::BTreeSet<&str> = packages
+        .iter()
+        .filter(|(_, p)| release_of(p.ecosystem) == Some(release))
+        .filter_map(|(_, p)| match p.ecosystem {
+            Ecosystem::Rocky(_) => Some("Rocky Linux"),
+            Ecosystem::Alma(_) => Some("AlmaLinux"),
+            _ => None,
+        })
+        .collect();
+    let rebuilds: Vec<String> = rebuilds
+        .iter()
+        .map(|name| format!("{name} {release}"))
+        .collect();
+    let also = if rebuilds.is_empty() {
+        String::new()
+    } else {
+        format!(", so none is known for {} either", rebuilds.join(" and "))
+    };
+    format!(
+        "Red Hat publishes no list of unfixed CVEs for RHEL {release}{also}: the result is a lower bound"
+    )
+}
+
 /// The index of one RHEL major release, with its report.
 ///
 /// A rebuild ships Red Hat's sources, so a CVE Red Hat has not fixed has no fix
@@ -104,6 +130,7 @@ pub(super) async fn load_unpatched(
     f: &Fetcher<'_>,
     cfg: &Config,
     release: u16,
+    packages: &[(String, PackageRef)],
 ) -> (Option<UnpatchedIndex>, SourceReport) {
     let source = &cfg.sources.rhel_unpatched;
     let report = |status: SourceStatus, age: Duration| {
@@ -116,9 +143,7 @@ pub(super) async fn load_unpatched(
         );
     }
     if !matches!(release, 8 | 9) {
-        let why = format!(
-            "Red Hat publishes no list of unfixed CVEs for RHEL {release}: the result is a lower bound"
-        );
+        let why = no_list(packages, release);
         return (None, report(SourceStatus::Skipped(why), Duration::ZERO));
     }
     let key = format!("redhat-oval-index:v2:{release}");
@@ -348,7 +373,7 @@ mod tests {
             offline_db: Some(&installed),
             nvd_http: None,
         };
-        let (found, report) = load_unpatched(&fetcher, &Config::default(), 9).await;
+        let (found, report) = load_unpatched(&fetcher, &Config::default(), 9, &[]).await;
         assert_eq!(found, Some(index()));
         assert_eq!(report.status, SourceStatus::Stale);
         assert_eq!(report.age, Duration::from_secs(1000));
@@ -383,14 +408,14 @@ mod tests {
             nvd_http: None,
         };
         for (now, expected) in [(5, SourceStatus::Ok), (50, SourceStatus::Stale)] {
-            let (found, report) = load_unpatched(&at(now), &Config::default(), 9).await;
+            let (found, report) = load_unpatched(&at(now), &Config::default(), 9, &[]).await;
             let found = found.unwrap();
             assert_eq!(found.for_component("openssl").count(), 1);
             // It has no module builds, which the caller reports.
             assert!(found.module_builds().is_none());
             assert_eq!(report.status, expected);
         }
-        let (found, report) = load_unpatched(&at(500), &Config::default(), 9).await;
+        let (found, report) = load_unpatched(&at(500), &Config::default(), 9, &[]).await;
         assert!(found.is_none());
         assert!(matches!(report.status, SourceStatus::Failed(_)));
     }

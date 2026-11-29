@@ -395,6 +395,28 @@ async fn load_host_distro(
     (latest.0, Some(latest.1))
 }
 
+/// `AlmaLinux` 10 advisories, in OSV and in Alma's own errata, often name only
+/// the noarch packages of an update, so a vulnerable binary such as `glibc`
+/// reads as clean: OSV is reported as a failed required source, and what was
+/// found is kept (ADR-0024). It is applied to the final report so that a mirror
+/// is not asked again and cannot replace the findings with a failure.
+fn mark_alma_10(resolved: &[(String, PackageRef)], sources: &mut [SourceReport]) {
+    if !resolved
+        .iter()
+        .any(|(_, p)| p.ecosystem == Ecosystem::Alma(10))
+    {
+        return;
+    }
+    let why = "AlmaLinux 10 errata omit binary packages, so a vulnerable package can read as clean and the result is not complete";
+    for report in sources {
+        if report.source == SourceId::Osv && !matches!(report.status, SourceStatus::Skipped(_)) {
+            let status = std::mem::replace(&mut report.status, SourceStatus::Ok);
+            report.status = worse(status, SourceStatus::Failed(why.to_owned()));
+            report.required = true;
+        }
+    }
+}
+
 /// Red Hat's OVAL file of each release among the packages, whatever the host
 /// is. It is read before they are judged: it tells the stream of a module fix.
 async fn load_unfixed(
@@ -408,7 +430,7 @@ async fn load_unfixed(
         .collect();
     let mut files = Unfixed::new();
     for release in releases {
-        let file = unpatched::load_unpatched(fetcher, cfg, release).await;
+        let file = unpatched::load_unpatched(fetcher, cfg, release, resolved).await;
         files.insert(release, file);
     }
     files
@@ -494,6 +516,7 @@ async fn gather(
         sources.push(r);
         d
     };
+    mark_alma_10(resolved, &mut sources);
     support::fail_ended_releases(&mut sources, resolved, fetcher.now);
     let known: Vec<String> = probe
         .iter()
@@ -1106,6 +1129,44 @@ mod tests {
             assert_eq!(ids, ["CVE-2024-0001"], "{image:?}");
             assert_eq!(unfixed_sources(&ev), [&SourceStatus::Ok], "{image:?}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_release_10_without_an_unfixed_list_names_the_rebuild() {
+        for (image, named) in [
+            (Ecosystem::Rocky(10), "Rocky Linux 10"),
+            (Ecosystem::Alma(10), "AlmaLinux 10"),
+        ] {
+            let ev = unfixed_for(Ecosystem::Fedora(44), &[(image, "openssl")], None).await;
+            assert!(
+                matches!(
+                    unfixed_sources(&ev).as_slice(),
+                    [SourceStatus::Skipped(why)]
+                        if why.contains(named) && why.contains("lower bound")
+                ),
+                "{image:?}: {:?}",
+                unfixed_sources(&ev)
+            );
+        }
+        // Both rebuilds and RHEL in one run are all named.
+        let ev = unfixed_for(
+            Ecosystem::Fedora(44),
+            &[
+                (Ecosystem::Rocky(10), "openssl"),
+                (Ecosystem::Rhel(1002), "openssl"),
+            ],
+            None,
+        )
+        .await;
+        assert!(
+            matches!(
+                unfixed_sources(&ev).as_slice(),
+                [SourceStatus::Skipped(why)]
+                    if why.contains("RHEL 10") && why.contains("Rocky Linux 10")
+            ),
+            "{:?}",
+            unfixed_sources(&ev)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
