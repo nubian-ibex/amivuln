@@ -73,7 +73,7 @@ Comment une cible est identifiée, et ce que les données peuvent montrer ou non
 - **Fedora.** L'hôte est lu via `rpm`. Données : `updateinfo`. Une CVE sans correctif publié n'est pas visible.
 - **Arch Linux.** L'hôte est lu via `pacman`. Données : l'Arch Security Tracker, qui liste aussi les paquets vulnérables sans correctif.
 - **Red Hat Enterprise Linux 8, 9 et 10.** L'hôte est lu via `rpm` ; les conteneurs UBI fonctionnent. Données : l'écosystème Red Hat d'OSV, plus les CVE non corrigées du fichier OVAL de Red Hat sur RHEL 8 et 9 (voir plus haut) ; RHEL 10 reste une borne inférieure.
-- **Rocky Linux et AlmaLinux 8 et 9.** L'hôte est lu via `rpm`. Données : OSV ; seules les CVE qui ont livré un correctif sont visibles.
+- **Rocky Linux et AlmaLinux 8, 9 et 10.** L'hôte est lu via `rpm`. Données : OSV ; seules les CVE qui ont livré un correctif sont visibles. Un résultat pour AlmaLinux 10 est toujours incomplet (code de sortie 2), car ses avis omettent des paquets binaires.
 - **Debian et Ubuntu (LTS).** L'hôte est lu depuis `/var/lib/dpkg` (rien n'est exécuté) ; les conteneurs, les listes `--packages-from`, les SBOM et `name@version` fonctionnent aussi. Données : OSV, qui liste aussi les problèmes ouverts (signalés comme concernés sans version corrigée).
 - **openSUSE Leap 15.x et 16.0, et Tumbleweed.** L'hôte est lu via
   `rpm`, et les conteneurs fonctionnent. Données : OSV, indexé par le paquet

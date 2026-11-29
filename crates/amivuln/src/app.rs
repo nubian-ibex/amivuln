@@ -207,13 +207,13 @@ pub(crate) fn parse_distro(s: &str) -> Result<Ecosystem, String> {
         Some(("rocky", v)) => v
             .parse::<u16>()
             .ok()
-            .filter(|n| (8..=9).contains(n))
+            .filter(|n| (8..=10).contains(n))
             .map(Ecosystem::Rocky)
             .ok_or_else(|| tr_args("distro.rocky", &[("value", &format!("{v:?}"))])),
         Some(("alma" | "almalinux", v)) => v
             .parse::<u16>()
             .ok()
-            .filter(|n| (8..=9).contains(n))
+            .filter(|n| (8..=10).contains(n))
             .map(Ecosystem::Alma)
             .ok_or_else(|| tr_args("distro.alma", &[("value", &format!("{v:?}"))])),
         Some(("rhel", v)) => {
@@ -962,6 +962,23 @@ mod tests {
                 (meta.os_id.as_str(), meta.os_version.as_str()),
                 (id, version)
             );
+        }
+    }
+
+    #[test]
+    fn rocky_and_alma_releases_are_parsed() {
+        for release in [8, 9, 10] {
+            assert_eq!(
+                parse_distro(&format!("rocky:{release}")),
+                Ok(Ecosystem::Rocky(release))
+            );
+            assert_eq!(
+                parse_distro(&format!("alma:{release}")),
+                Ok(Ecosystem::Alma(release))
+            );
+        }
+        for bad in ["rocky:7", "rocky:11", "alma:7", "alma:11", "rocky:10.3"] {
+            assert!(parse_distro(bad).is_err(), "{bad}");
         }
     }
 

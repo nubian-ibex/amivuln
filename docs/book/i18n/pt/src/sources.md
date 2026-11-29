@@ -72,7 +72,7 @@ Como um alvo é identificado, e o que os dados podem e não podem mostrar:
 - **Fedora.** O host é lido por meio do `rpm`. Dados: `updateinfo`. Uma CVE sem correção publicada não é visível.
 - **Arch Linux.** O host é lido por meio do `pacman`. Dados: o Arch Security Tracker, que também lista pacotes vulneráveis sem correção.
 - **Red Hat Enterprise Linux 8, 9 e 10.** O host é lido por meio do `rpm`; containers UBI funcionam. Dados: o ecossistema Red Hat do OSV, mais as CVEs sem correção do arquivo OVAL da Red Hat no RHEL 8 e 9 (veja abaixo); o RHEL 10 continua sendo um limite inferior.
-- **Rocky Linux e AlmaLinux 8 e 9.** O host é lido por meio do `rpm`. Dados: OSV; só as CVEs que entregaram uma correção são visíveis.
+- **Rocky Linux e AlmaLinux 8, 9 e 10.** O host é lido por meio do `rpm`. Dados: OSV; só as CVEs que entregaram uma correção são visíveis. Um resultado do AlmaLinux 10 é sempre incompleto (código de saída 2), porque seus advisories omitem pacotes binários.
 - **Debian e Ubuntu (LTS).** O host é lido de `/var/lib/dpkg` (nada é executado); containers, listas `--packages-from`, SBOMs e `name@version` também funcionam. Dados: OSV, que também lista problemas em aberto (relatados como afetados sem versão de correção).
 - **openSUSE Leap 15.x e 16.0, e Tumbleweed.** O host é lido por meio do
   `rpm`, e containers funcionam. Dados: OSV, indexado pelo pacote-*fonte* (a
