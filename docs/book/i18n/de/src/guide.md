@@ -344,6 +344,21 @@ Anfrage erneut, sodass ein toter Mirror den Scan nicht aufhält. Ein langsamer
 Host kann mit `min_interval` bewusst gebremst werden, das Anfragen an denselben
 Host staffelt (zum Beispiel `"100ms"`).
 
+`[general] timeout` (Standard `10s`) begrenzt jede Anfrage und die Dauer des
+Verbindungsaufbaus. Die OSV-Abfrage (`/v1/querybatch`) wartet mindestens 45 s auf
+die Antwort, weil OSV bis zu etwa 20 s an einem einzigen Quellpaket arbeitet:
+`linux` von Ubuntu braucht ungefähr so lange. Ein längerer `timeout` gilt auch
+für die Abfrage; ein kürzerer verkürzt diese Wartezeit nicht. Eine Abfrage ohne
+rechtzeitige Antwort wird höchstens einmal wiederholt (gar nicht mit
+`retries = 0`), und die Fragen, die prüfen, ob die Antworten vollständig sind,
+gehen dann nur noch an den Cache. Die Advisories, die die eingetroffenen
+Antworten nennen, werden weiterhin abgerufen. Wo eine Antwort fehlt, springt der
+Cache oder die Offline-Datenbank ein, und ohne sie ist die Quelle unvollständig.
+OSV-Abfragen haben einen eigenen Circuit Breaker, sodass fehlschlagende Abfragen
+nie den Abruf eines Advisorys verhindern. Mit den Standardwerten wird ein
+Endpunkt, der die Verbindung annimmt und schweigt, nach etwa 90 s aufgegeben,
+einer ohne Verbindung nach etwa 30 s.
+
 Die Reihenfolge der Ausweichstufen ist: primärer Endpunkt, dann Mirrors, dann
 der Cache, dann die installierte Offline-Datenbank (siehe den Abschnitt zur
 Offline-Datenbank), dann Fehlschlag. `sources` in jeder Ausgabe sagt, welche
