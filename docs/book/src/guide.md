@@ -47,6 +47,14 @@ Linux or AlmaLinux advisory opens with, Red Hat's classification, and the
 textual severity of a language advisory. When a distribution advisory states no rating, its CVSS 3
 vector is rated (the distribution's vector before NVD's).
 
+An Ubuntu security notice (`USN-*`) states no priority, and OSV answers with it
+alone when the CVE's own record has no entry for the release. For a CVE no
+matched advisory rates, amivuln reads the priority from that record
+(`UBUNTU-CVE-*`), one document per CVE, cached like any advisory. It changes no
+verdict or fixed version. A record that cannot be read makes the result
+incomplete, so offline use needs a cache or offline database built by a version
+that reads it.
+
 Some advisories carry neither, openSUSE's among them. Those findings are
 `unknown` in the JSON, are counted with the low ones in the summary and in the
 host score, and no `--fail-on` severity level can judge them: the run says so

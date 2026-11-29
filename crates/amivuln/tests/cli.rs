@@ -3983,3 +3983,145 @@ async fn the_cache_keys_of_plain_urls_do_not_change() {
         );
     }
 }
+
+/// An Ubuntu package matched by a security notice alone, which states no
+/// priority. `record` is how the CVE's own record is answered.
+async fn noticed_ubuntu(record: ResponseTemplate) -> (MockServer, tempfile::TempDir) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/querybatch"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"results": [{"vulns": [{"id": "USN-9999-1"}]}]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/vulns/USN-9999-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "USN-9999-1",
+            "upstream": ["CVE-2026-0001"],
+            "affected": [{
+                "package": {"name": "openssl", "ecosystem": "Ubuntu:98.10"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0-1"}]}]
+            }]
+        })))
+        .mount(&server)
+        .await;
+    // As recorded for `UBUNTU-CVE-2026-107708`: the priority, and no entry for
+    // the release asked about.
+    Mock::given(method("GET"))
+        .and(path("/v1/vulns/UBUNTU-CVE-2026-0001"))
+        .respond_with(record)
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("cfg.toml"),
+        format!(
+            "[network]\nallow_insecure_http = true\nretries = 0\n[sources.distro]\nurl = \"{}\"\n\
+             [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    (server, home)
+}
+
+fn cve_record(extra: &serde_json::Value) -> ResponseTemplate {
+    let mut doc = serde_json::json!({
+        "id": "UBUNTU-CVE-2026-0001",
+        "upstream": ["CVE-2026-0001"],
+        "severity": [{"type": "Ubuntu", "score": "medium"}],
+        "affected": [{
+            "package": {"name": "openssl", "ecosystem": "Ubuntu:99.04"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0.5-1"}]}]
+        }]
+    });
+    doc.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    ResponseTemplate::new(200).set_body_json(doc)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_alone_takes_the_priority_of_the_ubuntu_cve_record() {
+    let (server, home) = noticed_ubuntu(cve_record(&serde_json::json!({}))).await;
+    // Twice: the second run answers from the cache and must rate the same.
+    for run in 1..=2 {
+        let (code, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+        assert_eq!(code, Some(0), "run {run}: {v}");
+        assert_eq!(v["complete"], true, "run {run}: {v}");
+        let finding = &v["targets"][0]["findings"][0];
+        assert_eq!(finding["severity"], "medium", "run {run}: {v}");
+        // The record rates the CVE and judges nothing: the fix is the notice's.
+        assert_eq!(
+            finding["distro_status"]["fixed_in"], "2.0-1",
+            "run {run}: {v}"
+        );
+    }
+    let asked = server.received_requests().await.unwrap();
+    let records = asked
+        .iter()
+        .filter(|r| r.url.path() == "/v1/vulns/UBUNTU-CVE-2026-0001")
+        .count();
+    assert_eq!(records, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cve_without_an_ubuntu_record_or_priority_stays_unknown() {
+    for record in [
+        ResponseTemplate::new(404),
+        cve_record(&serde_json::json!({"withdrawn": "2026-01-01T00:00:00Z"})),
+        cve_record(&serde_json::json!({"severity": []})),
+        cve_record(&serde_json::json!({"id": "UBUNTU-CVE-2026-0002"})),
+    ] {
+        let (_server, home) = noticed_ubuntu(record).await;
+        let (code, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+        assert_eq!(code, Some(0), "{v}");
+        assert_eq!(v["complete"], true, "{v}");
+        assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+    }
+}
+
+/// Offline, a record OSV has none of is an answer too: complete, still
+/// unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_absent_ubuntu_record_is_remembered_offline() {
+    let (_server, home) = noticed_ubuntu(ResponseTemplate::new(404)).await;
+    let (code, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+    let mut cmd = Command::cargo_bin("amivuln").unwrap();
+    cmd.env_clear()
+        .env("HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env("PATH", "/nonexistent")
+        .arg("--config")
+        .arg(home.path().join("cfg.toml"))
+        .arg("--offline")
+        .args(["--distro", "ubuntu:98.10", "openssl@1.0-1", "-f", "json"]);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ubuntu_cve_record_that_cannot_be_read_is_never_complete() {
+    for record in [
+        ResponseTemplate::new(500),
+        ResponseTemplate::new(200).set_body_string("not json"),
+    ] {
+        let (_server, home) = noticed_ubuntu(record).await;
+        let (code, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+        assert_eq!(code, Some(2), "{v}");
+        assert_eq!(v["complete"], false, "{v}");
+        // What was read is still reported.
+        assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+    }
+}

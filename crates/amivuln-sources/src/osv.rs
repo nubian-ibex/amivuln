@@ -299,6 +299,8 @@ struct RawVuln {
     severity: Vec<RawSeverity>,
     #[serde(default)]
     summary: String,
+    #[serde(default)]
+    withdrawn: Option<String>,
 }
 
 /// A scored or rated severity: a CVSS vector, or Ubuntu's priority word.
@@ -422,6 +424,36 @@ fn package_urgencies(raw: &RawVuln, ecosystem: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The id of the record Ubuntu files under a CVE itself; `None` for anything
+/// that is not a CVE id, which must not reach a URL.
+#[must_use]
+pub fn ubuntu_record_id(cve: &str) -> Option<String> {
+    crate::is_cve_id(cve).then(|| format!("UBUNTU-{cve}"))
+}
+
+/// Ubuntu's priority of `cve`, from the record Ubuntu files under the CVE
+/// itself (`UBUNTU-CVE-*`). Nothing else of it is for the caller: the record
+/// may name no entry for the release asked about, so it judges no package.
+/// `None` for a withdrawn record, another one, or one that states no priority.
+///
+/// # Errors
+///
+/// Fails on oversized or malformed input.
+pub fn ubuntu_priority(bytes: &[u8], cve: &str) -> Result<Option<String>, OsvError> {
+    if bytes.len() > MAX_ADVISORY_BYTES {
+        return Err(OsvError::TooLarge(bytes.len()));
+    }
+    let raw: RawVuln = serde_json::from_slice(bytes)?;
+    if raw.withdrawn.is_some() || raw.id.strip_prefix("UBUNTU-") != Some(cve) {
+        return Ok(None);
+    }
+    Ok(raw
+        .severity
+        .iter()
+        .find(|s| s.kind == "Ubuntu")
+        .and_then(|s| rating_word(&s.score)))
+}
+
 /// The vendor block; only the textual severity GitHub advisories carry.
 #[derive(Debug, Deserialize)]
 struct RawDatabaseSpecific {
@@ -492,6 +524,8 @@ pub struct OsvData {
     /// Each advisory is held once and shared by its CVEs: a kernel update
     /// names hundreds of them, and a copy under each grows with their square.
     by_cve: BTreeMap<String, Vec<Arc<OsvEntry>>>,
+    /// Ratings stated apart from the advisories, for CVEs they leave unrated.
+    ratings: BTreeMap<String, String>,
 }
 
 impl OsvData {
@@ -586,7 +620,10 @@ impl OsvData {
         for list in by_cve.values_mut() {
             list.sort_by(|a, b| a.fixed.cmp(&b.fixed));
         }
-        Self { by_cve }
+        Self {
+            by_cve,
+            ratings: BTreeMap::new(),
+        }
     }
 
     /// Every `(package, fixed version)` pair recorded for a CVE.
@@ -609,8 +646,14 @@ impl OsvData {
             .map(|e| e.fixes.as_slice())
     }
 
+    /// Rates a CVE no advisory here rates; it changes nothing else about it.
+    pub fn rate(&mut self, cve: &str, severity: &str) {
+        self.ratings.insert(cve.to_owned(), severity.to_owned());
+    }
+
     /// The most severe textual severity recorded for a CVE as it concerns
-    /// `package`, when any.
+    /// `package`, or the rating given by [`Self::rate`] when no advisory
+    /// states one.
     #[must_use]
     pub fn severity_for(&self, cve: &str, package: &str) -> Option<&str> {
         let rank = |s: &str| match s {
@@ -631,6 +674,7 @@ impl OsvData {
                     .or(e.severity.as_deref())
             })
             .max_by_key(|s| rank(s))
+            .or_else(|| self.ratings.get(cve).map(String::as_str))
     }
 
     /// The earliest fix published for a CVE, when any.
