@@ -109,13 +109,25 @@ Decision:
   filed under the source alone is compared by release, without epochs.
 - A Rocky Linux subpackage whose source is named without its release is
   incomplete, like one without a source.
-- Asking the source from epoch 0 on also brings advisories the build already
-  satisfies, which OSV leaves out when asked for the installed version. While
-  another advisory is open for the build, only the open ones count: otherwise
-  an earlier minor's fix settles a CVE a later advisory keeps open (`vim` on
-  Rocky Linux 10.1). A CVE whose every advisory is satisfied reads as patched,
-  and Red Hat's unfixed entry for it is then not added (three `openssl-libs`
-  CVEs fixed in an up to date Rocky Linux 8, which read as unfixed before).
+- The wider questions (the source from epoch 0 on, and a cut epoch below) also
+  bring back advisories the build already satisfies and fixes of other module
+  streams, which OSV leaves out when asked for the installed version. They must
+  change nothing:
+  - While advisories are open for the build, that is, it is below one of their
+    fixes, only they count. An earlier minor's fix does not settle a CVE a later
+    advisory keeps open (`vim` on Rocky Linux 10.1).
+  - A satisfied advisory is no answer, so Red Hat's unfixed entry is shown for a
+    subpackage as for its source (`buildah-tests` of a Rocky Linux 8 module).
+  - Without an open advisory, a CVE is unverified only when the installed
+    version would have returned a fix that cannot judge the build, and no
+    satisfied one.
+- A fix filed under the source is compared with its epoch, as OSV compares it,
+  when both sides state one (`skopeo` went from 2 to 3), when one side is a
+  module build and the other is not, or when the two are module builds of
+  different versions (`numpy` of the python38 and python27 modules). Otherwise
+  a subpackage's own epoch is the only difference, and it is left out.
+- Beside a source of another stream, a build a subpackage of its own version
+  holds settles nothing.
 
 Measured with a fix, against `dnf updateinfo` in the same container: Rocky
 Linux 9.3 with `mod_ssl` went from 50 missing pairs to 6, all
@@ -148,6 +160,8 @@ date Rocky Linux 8 and 9 images show none.
 
 Consequences: a fix that really carries the last digit as its epoch (a package
 whose epoch went from 2 to 32 within a release) is compared by version and
-release, which can only report more. None is known. The rule is moot, and can
-be removed, once Rocky Linux publishes the whole epoch. Reporting it to Rocky
-Linux is left to the maintainer.
+release, which can only report more. None is known. Once Rocky Linux publishes
+whole epochs, the extra question returns every advisory of the package, the
+satisfied ones too: the rule on open advisories keeps them from settling a CVE,
+and the question can then be removed. Reporting it to Rocky Linux is left to the
+maintainer.
