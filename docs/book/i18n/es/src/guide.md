@@ -330,10 +330,11 @@ escrito, antes de contarla como fallida. Cada llamada fallida se reintenta con
 retroceso exponencial y jitter (`retries`, por defecto 2, como máximo 10); un
 `Retry-After` que envíe el servidor se respeta dentro del presupuesto de
 reintentos. Un endpoint que falla repetidamente activa un cortacircuitos por
-endpoint y se omite durante el resto de la ejecución (`cooldown`, 30 s por
-defecto), de modo que un espejo caído no detiene el análisis. Un host lento
-puede ralentizarse a propósito con `min_interval`, que espacia las solicitudes
-al mismo host (por ejemplo `"100ms"`).
+endpoint y se omite hasta que termina la pausa (`cooldown`, 30 s por defecto),
+cuando una única solicitud vuelve a probarlo, de modo que un espejo caído no
+detiene el análisis. Un host lento puede ralentizarse a propósito con
+`min_interval`, que espacia las solicitudes al mismo host (por ejemplo
+`"100ms"`).
 
 El orden de respaldo es: endpoint principal, luego los espejos, luego la caché,
 luego la base de datos sin conexión instalada (vea la sección de la base de

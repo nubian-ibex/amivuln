@@ -178,12 +178,17 @@ fn parse_line(line: &str, ecosystem: Ecosystem) -> Result<PackageRef, ResolveErr
         format!("{epoch}:{version}-{release}")
     };
     let parsed = evr.parse().unwrap_or_else(|never| match never {});
+    let source = source_name(srpm);
+    let needed = source
+        .as_deref()
+        .is_some_and(|s| crate::build::needs_source_release(ecosystem, name, s));
     Ok(PackageRef {
         module_stream: label.and_then(crate::build::module_stream),
-        source_vr: source_release(srpm).filter(|vr| *vr != format!("{version}-{release}")),
+        source_vr: source_release(srpm)
+            .filter(|vr| needed || *vr != format!("{version}-{release}")),
         ecosystem,
         name: name.to_owned(),
-        source_name: source_name(srpm),
+        source_name: source,
         version: Version::Rpm(parsed),
         arch: (arch != "(none)").then(|| arch.to_owned()),
         slot: None,
@@ -336,13 +341,21 @@ mod tests {
     }
 
     #[test]
-    fn the_source_release_is_kept_only_when_it_differs() {
+    fn the_source_release_is_kept_when_it_can_matter() {
         let line = "8\tdevice-mapper\t1.02.181\t15.el8\tx86_64\tlvm2-2.03.14-15.el8.src.rpm";
         let p = parse_line(line, Ecosystem::Rocky(8)).unwrap();
         assert_eq!(p.source_name.as_deref(), Some("lvm2"));
         assert_eq!(p.source_vr.as_deref(), Some("2.03.14-15.el8"));
-        let line = "1\topenssl-libs\t1.1.1k\t12.el8_9\tx86_64\topenssl-1.1.1k-12.el8_9.src.rpm";
+        // The source package itself carries the source's epoch.
+        let line = "1\topenssl\t1.1.1k\t12.el8_9\tx86_64\topenssl-1.1.1k-12.el8_9.src.rpm";
         let p = parse_line(line, Ecosystem::Rocky(8)).unwrap();
+        assert_eq!(p.source_vr, None);
+        // A Rocky Linux subpackage may have an epoch of its own (`perl-doc`
+        // has none, `perl` has 4), so its release is kept even when equal.
+        let line = "(none)\tperl-doc\t5.32.1\t484.el9_8\tnoarch\tperl-5.32.1-484.el9_8.src.rpm";
+        let p = parse_line(line, Ecosystem::Rocky(9)).unwrap();
+        assert_eq!(p.source_vr.as_deref(), Some("5.32.1-484.el9_8"));
+        let p = parse_line(line, Ecosystem::Fedora(44)).unwrap();
         assert_eq!(p.source_vr, None);
     }
 

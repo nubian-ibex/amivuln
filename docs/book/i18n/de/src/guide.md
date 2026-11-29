@@ -338,10 +338,11 @@ erneut befragt, bevor sie als fehlgeschlagen zählt. Jeder fehlschlagende Aufruf
 wird mit exponentiellem Backoff und Jitter wiederholt (`retries`, Standard 2,
 höchstens 10); ein vom Server gesendetes `Retry-After` wird innerhalb des
 Wiederholungsbudgets beachtet. Ein Endpunkt, der wiederholt scheitert, löst
-einen Circuit Breaker pro Endpunkt aus und wird für den Rest eines Laufs
-übersprungen (`cooldown`, standardmäßig 30 s), sodass ein toter Mirror den Scan
-nicht aufhält. Ein langsamer Host kann mit `min_interval` bewusst gebremst
-werden, das Anfragen an denselben Host staffelt (zum Beispiel `"100ms"`).
+einen Circuit Breaker pro Endpunkt aus und wird bis zum Ende der Pause
+übersprungen (`cooldown`, standardmäßig 30 s); dann versucht es eine einzelne
+Anfrage erneut, sodass ein toter Mirror den Scan nicht aufhält. Ein langsamer
+Host kann mit `min_interval` bewusst gebremst werden, das Anfragen an denselben
+Host staffelt (zum Beispiel `"100ms"`).
 
 Die Reihenfolge der Ausweichstufen ist: primärer Endpunkt, dann Mirrors, dann
 der Cache, dann die installierte Offline-Datenbank (siehe den Abschnitt zur
