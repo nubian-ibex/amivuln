@@ -328,10 +328,11 @@ dans l'ordre écrit, avant d'être comptée comme en échec. Chaque appel en éc
 est retenté avec un recul exponentiel et de la gigue (`retries`, 2 par défaut,
 10 au plus) ; un `Retry-After` envoyé par le serveur est respecté dans le
 budget de tentatives. Un point d'accès qui échoue de façon répétée déclenche un
-disjoncteur par point d'accès et est ignoré pour le reste d'une exécution
-(`cooldown`, 30 s par défaut), si bien qu'un miroir mort ne bloque pas
-l'analyse. Un hôte lent peut être ralenti volontairement avec `min_interval`,
-qui espace les requêtes vers le même hôte (par exemple `"100ms"`).
+disjoncteur par point d'accès et est ignoré jusqu'à la fin de la pause
+(`cooldown`, 30 s par défaut), où une seule requête l'essaie de nouveau, si bien
+qu'un miroir mort ne bloque pas l'analyse. Un hôte lent peut être ralenti
+volontairement avec `min_interval`, qui espace les requêtes vers le même hôte
+(par exemple `"100ms"`).
 
 L'ordre de repli est : point d'accès principal, puis miroirs, puis le cache,
 puis la base hors ligne installée (voir la section sur la base hors ligne), puis

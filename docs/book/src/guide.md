@@ -328,8 +328,10 @@ source's version counts too, since it may differ from the binary's: write it as
 `upstream=name@version`. Without a source, on Debian, Ubuntu,
 Alpine and openSUSE, a name OSV holds no advisory under makes the result
 incomplete (exit 2), because it may be a binary's name; on Rocky Linux every
-package without a source does. The same applies to `name@version`, which
-cannot name a source: give the source package's name there, write the package
+package without a source does, and so does a subpackage whose source is named
+without its release (write `upstream` as the source rpm's file name). The same
+applies to `name@version`, which cannot name a source: give the source
+package's name there, write the package
 as a purl (see [Package lists](#package-lists)), or check an SBOM or the
 container itself. A package that never had an advisory, given without its
 source, is reported the same way (ADR-0019).
@@ -366,10 +368,10 @@ again on each mirror in `fallback`, in the order written, before it counts as
 failed. Every failing call is retried with exponential backoff and jitter
 (`retries`, default 2, at most 10); a `Retry-After` the server sends is honored
 inside the retry budget. An endpoint that fails repeatedly trips a per-endpoint
-circuit breaker and is skipped for the remainder of a run (`cooldown`, 30 s by
-default), so a dead mirror does not stall the scan. A slow host can be slowed
-down deliberately with `min_interval`, which spaces requests to the same host
-(for example `"100ms"`).
+circuit breaker and is skipped until the cooldown ends (`cooldown`, 30 s by
+default), when a single request tries it again, so a dead mirror does not stall
+the scan. A slow host can be slowed down deliberately with `min_interval`, which
+spaces requests to the same host (for example `"100ms"`).
 
 The fallback order is: primary endpoint, then mirrors, then the cache, then
 the installed offline database (see the offline database section), then failure. `sources` in
