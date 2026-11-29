@@ -45,3 +45,19 @@ Still open: the CSAF index for those cases, EUS and E4S stream handling beyond c
 ## Amendment (2026-11-26)
 
 RHEL 10 is filed by minor release and judged by it: ADR-0017.
+
+## Amendment (2026-11-28): every repository
+
+The three repositories above are not all Red Hat files under. In OSV's data of
+2026-11-28, RHEL 8 and 9 have advisories under `fastdatapath`,
+`highavailability`, `nfv`, `realtime`, `resilientstorage`, `sap`, `sap_hana`,
+`supplementary` and (9 only) `extensions` too, and 83,751 combinations of
+release, package and CVE are in those alone: `kernel-rt` (under `nfv` and
+`realtime`), Pacemaker, Open vSwitch and IBM Java among them. Each of these
+packages had no fixed CVE in a result, which read as complete.
+
+Decision: ask all twelve. Where a package and CVE are filed both inside and
+outside the first three (4,532 combinations), no fix outside is lower than the
+lowest one inside, so the added answers do not settle what was open. A
+repository Red Hat adds later is not asked until the list names it.
+

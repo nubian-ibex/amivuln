@@ -51,6 +51,24 @@ const RHEL_BY_MINOR: u16 = 10;
 /// The highest minor asked about; RHEL 8 ended at 8.10.
 const RHEL_LAST_MINOR: u16 = 10;
 
+/// The repositories OSV files RHEL 8 and 9 advisories under. `kernel-rt` is in
+/// `nfv` and `realtime` alone: a repository left out reads its packages as
+/// clean.
+const RHEL_REPOSITORIES: [&str; 12] = [
+    "baseos",
+    "appstream",
+    "crb",
+    "extensions",
+    "fastdatapath",
+    "highavailability",
+    "nfv",
+    "realtime",
+    "resilientstorage",
+    "sap",
+    "sap_hana",
+    "supplementary",
+];
+
 impl Ecosystem {
     /// A Red Hat Enterprise Linux release, keeping the minor only where the
     /// data needs it.
@@ -139,9 +157,9 @@ impl Ecosystem {
 
     /// Every OSV ecosystem a package of this release can be filed under.
     ///
-    /// Red Hat files an advisory under the repository a package ships in
-    /// (`baseos`, `appstream`, `crb`) and the rpm database does not record
-    /// which one, so each is asked. Every other ecosystem has exactly one.
+    /// Red Hat files an advisory under the repository a package ships in and
+    /// the rpm database does not record which one, so each is asked. Every
+    /// other ecosystem has exactly one.
     #[must_use]
     pub fn osv_ecosystems(&self) -> Vec<String> {
         match self {
@@ -154,7 +172,7 @@ impl Ecosystem {
                         .map(|m| format!("Red Hat:enterprise_linux:{major}.{m}"))
                         .collect()
                 }
-                (major, _) => ["baseos", "appstream", "crb"]
+                (major, _) => RHEL_REPOSITORIES
                     .iter()
                     .map(|repo| format!("Red Hat:enterprise_linux:{major}::{repo}"))
                     .collect(),
@@ -452,7 +470,7 @@ mod tests {
             ["Red Hat:enterprise_linux:10.11"]
         );
         // 8 and 9 keep the repository ecosystems.
-        assert_eq!(Ecosystem::Rhel(9).osv_ecosystems().len(), 3);
+        assert_eq!(Ecosystem::Rhel(9).osv_ecosystems().len(), 12);
     }
 
     #[test]
@@ -585,13 +603,25 @@ mod tests {
             Ecosystem::Rhel(9).osv_ecosystem().as_deref(),
             Some("Red Hat:enterprise_linux:9::baseos")
         );
+        // kernel-rt is filed under nfv and realtime alone, pacemaker under
+        // highavailability: a repository left out reads its packages as clean.
         assert_eq!(
             Ecosystem::Rhel(9).osv_ecosystems(),
             [
-                "Red Hat:enterprise_linux:9::baseos",
-                "Red Hat:enterprise_linux:9::appstream",
-                "Red Hat:enterprise_linux:9::crb"
+                "baseos",
+                "appstream",
+                "crb",
+                "extensions",
+                "fastdatapath",
+                "highavailability",
+                "nfv",
+                "realtime",
+                "resilientstorage",
+                "sap",
+                "sap_hana",
+                "supplementary",
             ]
+            .map(|repo| format!("Red Hat:enterprise_linux:9::{repo}"))
         );
         assert_eq!(Ecosystem::Debian(12).osv_ecosystems(), ["Debian:12"]);
         assert!(Ecosystem::Fedora(44).osv_ecosystems().is_empty());
