@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER};
-use reqwest::{Client, StatusCode, redirect};
+use reqwest::{Client, StatusCode, Url, redirect};
 
 use crate::resilience::{BreakerPolicy, Breakers, Limiter, Next, RetryPolicy};
 
@@ -266,14 +266,20 @@ impl HttpClient {
     async fn execute(
         &self,
         url: &str,
-        build: impl Fn(&Client) -> reqwest::RequestBuilder,
+        build: impl Fn(&Client, &Url) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, HttpError> {
         let endpoint = Self::endpoint(url);
-        if !self.config.allow_insecure && !url.starts_with("https://") {
-            return Err(HttpError::Refused(format!(
-                "{endpoint} is not an https URL"
-            )));
-        }
+        // A parsed scheme is the check the security analysis can follow: the
+        // request is built from the URL that passed it, never from the caller's
+        // string again.
+        let parsed = match Url::parse(url) {
+            Ok(parsed) if parsed.scheme() == "https" || self.config.allow_insecure => parsed,
+            _ => {
+                return Err(HttpError::Refused(format!(
+                    "{endpoint} is not an https URL"
+                )));
+            }
+        };
         let mut policy = self.config.retry;
         let mut attempt: u32 = 0;
         loop {
@@ -291,7 +297,7 @@ impl HttpClient {
                 tokio::time::sleep(wait_for_slot).await;
             }
 
-            match build(&self.inner).send().await {
+            match build(&self.inner, &parsed).send().await {
                 Ok(response) => {
                     let status = response.status();
                     let retry_after = if status == StatusCode::TOO_MANY_REQUESTS {
@@ -362,9 +368,9 @@ impl HttpClient {
         bearer: Option<&str>,
     ) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, |client| {
+            .execute(url, |client, url| {
                 let req = client
-                    .post(url)
+                    .post(url.clone())
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .body(body.to_owned());
                 if let Some(token) = bearer {
@@ -385,8 +391,8 @@ impl HttpClient {
     /// back to cached data.
     pub async fn get(&self, url: &str, validators: &Validators) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, |client| {
-                let mut req = client.get(url);
+            .execute(url, |client, url| {
+                let mut req = client.get(url.clone());
                 if let Some(etag) = &validators.etag {
                     req = req.header(IF_NONE_MATCH, etag);
                 }
