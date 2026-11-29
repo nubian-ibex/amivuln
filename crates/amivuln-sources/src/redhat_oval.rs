@@ -375,7 +375,8 @@ impl UnpatchedIndex {
             .map_or(Severity::Unknown, severity_of);
         for (state, components) in def.resolutions {
             for cve in &def.cves {
-                entries += components.len();
+                // A row takes memory even when no component points at it.
+                entries += components.len().max(1);
                 if entries > MAX_ENTRIES {
                     return Err(OvalError::Bomb);
                 }
@@ -737,6 +738,31 @@ mod tests {
             index.add_builds(closed(), None, MAX_ENTRIES),
             Err(OvalError::Bomb)
         ));
+    }
+
+    #[test]
+    fn resolutions_without_a_component_count_toward_the_limit() {
+        // Every CVE of a definition is paired with every resolution, so 100 KB
+        // of XML names two million rows with no component to count.
+        let cves: String = (0..2001)
+            .map(|i| format!("<cve>CVE-2099-{i:06}</cve>"))
+            .collect::<Vec<_>>()
+            .concat();
+        let resolutions = r#"<resolution state="Affected"/>"#.to_owned()
+            + &r#"<resolution state="Affected"></resolution>"#.repeat(1000);
+        let hostile = XML.replace(
+            "</definitions>",
+            &format!(
+                r#"<definition class="vulnerability"><metadata><advisory>{cves}<affected>{resolutions}</affected></advisory></metadata></definition></definitions>"#
+            ),
+        );
+        assert!(hostile.len() < 200_000);
+        let read = UnpatchedIndex::parse_xml(hostile.as_bytes());
+        assert!(
+            matches!(read, Err(OvalError::Bomb)),
+            "{:?} rows kept",
+            read.map(|index| index.rows.len())
+        );
     }
 
     #[test]
