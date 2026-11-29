@@ -35,9 +35,9 @@ a clean scan.
 ## Severity
 
 The severity is the one the data states, the distribution's own first:
-Ubuntu's priority, Debian's urgency, the rating a Rocky Linux or AlmaLinux
-advisory opens with, Red Hat's classification, and the textual severity of a
-language advisory. When a distribution advisory states no rating, its CVSS 3
+Ubuntu's priority, Debian's urgency for the source package, the rating a Rocky
+Linux or AlmaLinux advisory opens with, Red Hat's classification, and the
+textual severity of a language advisory. When a distribution advisory states no rating, its CVSS 3
 vector is rated (the distribution's vector before NVD's).
 
 Some advisories carry neither, openSUSE's among them. Those findings are
