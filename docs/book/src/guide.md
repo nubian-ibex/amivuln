@@ -349,9 +349,10 @@ source, is reported the same way (ADR-0019).
 
 On RHEL, Rocky Linux and AlmaLinux, a package of a module stream (a version
 with `.module`) also needs its stream, because Red Hat lists the unfixed CVEs by
-stream. A host, a container and an SBOM from Syft or Trivy carry it, as does the
-`modularitylabel` qualifier of a purl; `name@version` cannot, so such a package
-makes the result incomplete (exit 2, ADR-0020).
+stream and, for RHEL, the stream decides which fixes apply. A host, a container
+and an SBOM from Syft or Trivy carry it, as does the `modularitylabel` qualifier
+of a purl; `name@version` cannot, so such a package makes the result incomplete
+(exit 2, ADR-0020, ADR-0023).
 
 ## Package lists
 

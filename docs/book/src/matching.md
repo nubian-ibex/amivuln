@@ -42,6 +42,10 @@ verdict.
   one CVE (Red Hat issues one per minor stream), installed at or above any of
   them is patched. On Rocky Linux, whose questions return advisories the build
   already satisfies, only those still open count while there is one (ADR-0018).
+  On RHEL, Rocky Linux and `AlmaLinux`, a fix of a module and a package outside
+  one do not judge each other, and on a module package a module fix applies
+  only to its own stream: on RHEL by its build id (ADR-0023), on the rebuilds
+  by the product major version (ADR-0021).
   A record OSV matched to the installed version but that lists no fix at all
   is an open issue: affected, with no version to move to (Debian and Ubuntu
   have such records; Alpine and Red Hat only list advisories that shipped a

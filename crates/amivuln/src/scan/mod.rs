@@ -27,6 +27,7 @@ use amivuln_sources::fetch::{FetchCtx, FetchError, Fetched, fetch_cached_body};
 use amivuln_sources::http::{HttpClient, HttpConfig, HttpError, same_origin};
 use amivuln_sources::kev::Kev;
 use amivuln_sources::osv::OsvData;
+use amivuln_sources::redhat_oval::{ModuleBuilds, UnpatchedIndex};
 use amivuln_sources::resilience::{BreakerPolicy, RetryPolicy};
 
 use crate::app::{Env, Settings, cache_path, cpu_arch};
@@ -231,7 +232,12 @@ struct Judging<'a> {
     language: Option<&'a DistroData>,
     /// Fedora or Arch data for images of those distributions.
     foreign: &'a [(Ecosystem, DistroData)],
+    /// Red Hat's file of each RHEL release among the packages.
+    unfixed: &'a Unfixed,
 }
+
+/// Red Hat's OVAL file of each release, with its report.
+type Unfixed = std::collections::BTreeMap<u16, (Option<UnpatchedIndex>, SourceReport)>;
 
 /// What `data` says about `pkg`. `index` is the package's place among those the
 /// same OSV pass was asked about.
@@ -239,6 +245,7 @@ fn assess(
     pkg: &PackageRef,
     data: Option<&DistroData>,
     index: usize,
+    builds: Option<&ModuleBuilds>,
     vex: &[VexStatement],
 ) -> Assessment {
     match data {
@@ -250,7 +257,7 @@ fn assess(
             .map_or_else(Assessment::default, |e| upstream_assess(pkg, e, vex)),
         Some(DistroData::Osv(list)) => list
             .get(index)
-            .map_or_else(Assessment::default, |o| osv_assess(pkg, o, vex)),
+            .map_or_else(Assessment::default, |o| osv_assess(pkg, o, builds, vex)),
         None => Assessment::default(),
     }
 }
@@ -268,6 +275,7 @@ fn build_reports(
         distro: data,
         language: lang_data,
         foreign,
+        unfixed,
     } = *judging;
     let (mut distro_index, mut lang_index) = (0usize, 0usize);
     let mut foreign_index: std::collections::HashMap<Ecosystem, usize> =
@@ -275,6 +283,8 @@ fn build_reports(
     resolved
         .iter()
         .map(|(input, pkg)| {
+            let builds = unpatched::release_of(pkg.ecosystem)
+                .and_then(|release| unfixed.get(&release)?.0.as_ref()?.module_builds());
             // The same rule as `split_language`.
             let own_pass = separate_lang && !judged_by_host(host, pkg.ecosystem);
             let Assessment {
@@ -288,15 +298,15 @@ fn build_reports(
                     .iter()
                     .find(|(e, _)| *e == pkg.ecosystem)
                     .map(|(_, d)| d);
-                let a = assess(pkg, own_data, *slot, vex);
+                let a = assess(pkg, own_data, *slot, builds, vex);
                 *slot += 1;
                 a
             } else if own_pass {
-                let a = assess(pkg, lang_data, lang_index, vex);
+                let a = assess(pkg, lang_data, lang_index, builds, vex);
                 lang_index += 1;
                 a
             } else {
-                let a = assess(pkg, data, distro_index, vex);
+                let a = assess(pkg, data, distro_index, builds, vex);
                 distro_index += 1;
                 a
             };
@@ -385,40 +395,60 @@ async fn load_host_distro(
     (latest.0, Some(latest.1))
 }
 
-/// Adds the CVEs Red Hat has not fixed, which are not in OSV, from its OVAL
-/// file of each release among the packages, whatever the host is.
-async fn add_unfixed(
+/// Red Hat's OVAL file of each release among the packages, whatever the host
+/// is. It is read before they are judged: it tells the stream of a module fix.
+async fn load_unfixed(
     fetcher: &Fetcher<'_>,
     cfg: &Config,
+    resolved: &[(String, PackageRef)],
+) -> Unfixed {
+    let releases: std::collections::BTreeSet<u16> = resolved
+        .iter()
+        .filter_map(|(_, p)| unpatched::release_of(p.ecosystem))
+        .collect();
+    let mut files = Unfixed::new();
+    for release in releases {
+        let file = unpatched::load_unpatched(fetcher, cfg, release).await;
+        files.insert(release, file);
+    }
+    files
+}
+
+/// Adds the CVEs Red Hat has not fixed, which are not in OSV, and returns the
+/// one report of the files.
+fn add_unfixed(
+    files: Unfixed,
     reports: &mut [TargetReport],
     vex: &[VexStatement],
 ) -> Option<SourceReport> {
-    let releases: std::collections::BTreeSet<u16> = reports
-        .iter()
-        .filter_map(|t| unpatched::release_of(t.package.ecosystem))
-        .collect();
     let mut combined: Option<SourceReport> = None;
-    for release in releases {
-        let (index, mut report) = unpatched::load_unpatched(fetcher, cfg, release).await;
+    for (release, (index, mut report)) in files {
         // Without its stream a module package's unfixed CVEs cannot be read,
         // which must not pass as complete.
         if !matches!(report.status, SourceStatus::Skipped(_))
             && unpatched::stream_unknown(reports, release)
         {
             report.status = SourceStatus::Failed(
-                "a package of a module stream is given without the stream, so its unfixed CVEs cannot be read and the result is not complete"
+                "a package of a module stream is given without the stream, so its unfixed CVEs cannot be read, nor on RHEL its module fixes judged, and the result is not complete"
                     .to_owned(),
             );
             report.required = true;
+        }
+        if index
+            .as_ref()
+            .and_then(UnpatchedIndex::module_builds)
+            .is_none()
+            && unpatched::needs_builds(reports, release)
+        {
+            report = unpatched::without_builds(report);
         }
         combined = Some(match combined {
             Some(earlier) => unpatched::merge_reports(earlier, report),
             None => report,
         });
-        let Some(index) = index else {
-            continue;
-        };
-        unpatched::add_unpatched(reports, release, &index, vex);
+        if let Some(index) = index {
+            unpatched::add_unpatched(reports, release, &index, vex);
+        }
     }
     combined
 }
@@ -482,6 +512,7 @@ async fn gather(
     {
         nvd_data = load_and_map_nvd(fetcher, cfg, resolved, &mut sources).await;
     }
+    let unfixed = load_unfixed(fetcher, cfg, resolved).await;
     let mut reports = build_reports(
         resolved,
         separate_lang,
@@ -490,12 +521,13 @@ async fn gather(
             distro: data.as_ref(),
             language: lang_data.as_ref(),
             foreign: &foreign,
+            unfixed: &unfixed,
         },
         &nvd_data,
         vex,
     );
 
-    sources.extend(add_unfixed(fetcher, cfg, &mut reports, vex).await);
+    sources.extend(add_unfixed(unfixed, &mut reports, vex));
 
     // KEV and EPSS know CVE ids only; a language advisory without a CVE alias
     // keeps its own id and is not looked up there.
@@ -884,6 +916,186 @@ mod tests {
             matches!(&source.status, SourceStatus::Failed(why) if why.contains("module")),
             "{source:?}"
         );
+    }
+
+    /// Runs `gather` for an `nginx:1.22` module package older than the fixes
+    /// OSV names: one built for its stream (CVE-2099-0001), one for
+    /// `nginx:1.24` (0002 and 0009) and one Red Hat's file does not know
+    /// (0003). The file lists 0009 as unfixed for the stream.
+    async fn module_scan(eco: Ecosystem, file: Option<bool>) -> Evaluated {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let advisories = [
+            ("CVE-2099-0001", "1:1.22.1-3.module+el9.4.0+200+bbbbbbbb"),
+            ("CVE-2099-0002", "1:1.24.0-1.module+el9.4.0+300+cccccccc"),
+            ("CVE-2099-0003", "1:1.22.1-4.module+el9.4.0+999+dddddddd"),
+            ("CVE-2099-0009", "1:1.24.0-1.module+el9.4.0+300+cccccccc"),
+        ];
+        let advisory = |cve: &str| cve.replace("CVE-2099-", "RHSA-2099:");
+        let ids: Vec<_> = advisories
+            .iter()
+            .map(|(cve, _)| serde_json::json!({"id": advisory(cve)}))
+            .collect();
+        Mock::given(method("POST"))
+            .respond_with(move |req: &wiremock::Request| {
+                let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                let results: Vec<_> = asked["queries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|_| serde_json::json!({"vulns": ids}))
+                    .collect();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "results": results }))
+            })
+            .mount(&server)
+            .await;
+        let osv_name = match eco {
+            Ecosystem::Alma(_) => "AlmaLinux:9",
+            _ => "Red Hat:enterprise_linux:9::appstream",
+        };
+        for (cve, fix) in advisories {
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/vulns/{}", advisory(cve))))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": advisory(cve),
+                    "upstream": [cve],
+                    "affected": [{
+                        "package": {"name": "nginx", "ecosystem": osv_name},
+                        "ranges": [{"type": "ECOSYSTEM", "events": [
+                            {"introduced": "0"}, {"fixed": fix}
+                        ]}]
+                    }]
+                })))
+                .mount(&server)
+                .await;
+        }
+        if file == Some(true) {
+            Mock::given(method("GET"))
+                .and(path(
+                    "/data/oval/v2/RHEL9/rhel-9-including-unpatched.oval.xml.bz2",
+                ))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_bytes(
+                        include_bytes!(
+                            "../../../../tests/fixtures/redhat-oval/modules.oval.xml.bz2"
+                        )
+                        .as_slice(),
+                    ),
+                )
+                .mount(&server)
+                .await;
+        }
+        let mut cfg = Config::default();
+        cfg.sources.osv.url = Some(server.uri());
+        cfg.sources.distro.url = Some(server.uri());
+        cfg.sources.rhel_unpatched.url = Some(server.uri());
+        cfg.sources.rhel_unpatched.enabled = file.is_some();
+        cfg.sources.kev.enabled = false;
+        cfg.sources.epss.enabled = false;
+        let http = HttpClient::new(HttpConfig {
+            allow_insecure: true,
+            ..HttpConfig::default()
+        })
+        .unwrap();
+        let cache = amivuln_cache::Cache::in_memory().unwrap();
+        let fetcher = Fetcher {
+            http: &http,
+            cache: &cache,
+            now: 0,
+            policy: amivuln_cache::Policy {
+                ttl: 1,
+                stale_max_age: 1,
+            },
+            offline: false,
+            offline_db: None,
+            nvd_http: None,
+        };
+        let mut nginx = pkg(
+            eco,
+            "nginx",
+            "1:1.22.1-1.module+el9.4.0+100+aaaaaaaa",
+            "rpm",
+        );
+        nginx.module_stream = Some("nginx:1.22".to_owned());
+        let resolved = [("c".to_owned(), nginx)];
+        gather(&fetcher, &cfg, eco, &resolved, &[], &[]).await
+    }
+
+    fn verdicts_of(ev: &Evaluated) -> Vec<(&str, String)> {
+        let mut found: Vec<_> = ev.targets[0]
+            .findings
+            .iter()
+            .map(|f| {
+                let verdict = match &f.verdict {
+                    Verdict::Affected { fixed_in: Some(v) } => format!("affected {v}"),
+                    Verdict::Affected { fixed_in: None } => "affected".to_owned(),
+                    other => format!("{other:?}"),
+                };
+                (f.id.as_str(), verdict)
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_module_fix_judges_only_the_stream_it_was_built_for() {
+        let ev = module_scan(Ecosystem::Rhel(9), Some(true)).await;
+        assert_eq!(
+            verdicts_of(&ev),
+            [
+                (
+                    "CVE-2099-0001",
+                    "affected 1:1.22.1-3.module+el9.4.0+200+bbbbbbbb".to_owned()
+                ),
+                // Same product major, another stream.
+                ("CVE-2099-0002", "Unverified".to_owned()),
+                ("CVE-2099-0003", "Unverified".to_owned()),
+                // Red Hat has no fix for the stream.
+                ("CVE-2099-0009", "affected".to_owned()),
+            ]
+        );
+        assert!(amivuln_core::is_complete(&ev.sources), "{:?}", ev.sources);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_red_hats_file_a_rhel_module_package_is_never_complete() {
+        // Disabled, then not downloadable.
+        for file in [None, Some(false)] {
+            let ev = module_scan(Ecosystem::Rhel(9), file).await;
+            let found = verdicts_of(&ev);
+            assert_eq!(found.len(), 4, "{file:?} {found:?}");
+            assert!(
+                found.iter().all(|(_, v)| v == "Unverified"),
+                "{file:?} {found:?}"
+            );
+            let source = ev
+                .sources
+                .iter()
+                .find(|s| s.source == SourceId::RedHatOval)
+                .unwrap();
+            assert!(source.required, "{file:?} {source:?}");
+            assert!(
+                matches!(
+                    &source.status,
+                    SourceStatus::Skipped(why) | SourceStatus::Failed(why)
+                        if why.contains("module")
+                ),
+                "{file:?} {source:?}"
+            );
+            assert!(!amivuln_core::is_complete(&ev.sources), "{file:?}");
+        }
+        // A rebuild has build ids of its own, which the file does not list.
+        let ev = module_scan(Ecosystem::Alma(9), None).await;
+        assert!(
+            verdicts_of(&ev)
+                .iter()
+                .all(|(_, v)| v.starts_with("affected 1:")),
+            "{:?}",
+            verdicts_of(&ev)
+        );
+        assert!(amivuln_core::is_complete(&ev.sources), "{:?}", ev.sources);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1298,6 +1510,7 @@ mod tests {
             distro: None,
             language: None,
             foreign: &foreign,
+            unfixed: &Unfixed::new(),
         };
         let reports = build_reports(
             &own_group,

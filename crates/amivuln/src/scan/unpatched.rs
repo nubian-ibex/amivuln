@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 amivuln contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The CVEs Red Hat has not fixed (ADR-0014): loading Red Hat's OVAL file and
-//! adding what it says to the packages of the release it describes.
+//! Red Hat's OVAL file: loading it, adding the CVEs it lists as unfixed
+//! (ADR-0014) to the packages of the release it describes, and saying when a
+//! RHEL module package has to do without its module builds (ADR-0023).
+
+use std::collections::BTreeMap;
 
 use amivuln_cache::Lookup;
 use amivuln_core::{
@@ -56,6 +59,29 @@ pub(super) fn merge_reports(a: SourceReport, b: SourceReport) -> SourceReport {
     worst
 }
 
+/// Whether a RHEL package of `release` belongs to a module, so that its module
+/// fixes need the builds Red Hat's file names.
+pub(super) fn needs_builds(reports: &[TargetReport], release: u16) -> bool {
+    reports.iter().any(|t| {
+        matches!(t.package.ecosystem, Ecosystem::Rhel(_))
+            && release_of(t.package.ecosystem) == Some(release)
+            && t.package.in_module()
+    })
+}
+
+/// The report of a run that has such a package and no module builds: its module
+/// fixes judged nothing, which must not pass as complete.
+pub(super) fn without_builds(mut report: SourceReport) -> SourceReport {
+    const WHY: &str = "the module builds of Red Hat's file are not available, so the module fixes of RHEL packages are unverified and the result is not complete";
+    report.status = match report.status {
+        SourceStatus::Ok | SourceStatus::Stale => SourceStatus::Failed(WHY.to_owned()),
+        SourceStatus::Failed(why) => SourceStatus::Failed(format!("{why}; {WHY}")),
+        SourceStatus::Skipped(why) => SourceStatus::Skipped(format!("{why}; {WHY}")),
+    };
+    report.required = true;
+    report
+}
+
 /// A package of `release` built for a module stream that no input named.
 pub(super) fn stream_unknown(reports: &[TargetReport], release: u16) -> bool {
     reports.iter().any(|t| {
@@ -95,7 +121,10 @@ pub(super) async fn load_unpatched(
         );
         return (None, report(SourceStatus::Skipped(why), Duration::ZERO));
     }
-    let key = format!("redhat-oval-index:{release}");
+    let key = format!("redhat-oval-index:v2:{release}");
+    // What 1.3.1 and earlier cached, under its own key: the unfixed CVEs
+    // without the module builds. Better than nothing when no other answers.
+    let old_key = format!("redhat-oval-index:{release}");
     let cached = f.cache.get(&key, f.now, f.policy).ok();
     let reduced = |body: &[u8]| UnpatchedIndex::from_reduced(body).map_err(|e| e.to_string());
     let from_cache = |e: &amivuln_cache::Entry, status: SourceStatus| {
@@ -112,11 +141,25 @@ pub(super) async fn load_unpatched(
         Some(Lookup::Stale(e)) => Some(e),
         _ => None,
     };
-    let fail = |why: String, c: Option<Lookup>| match usable(c)
-        .map(|e| from_cache(&e, SourceStatus::Stale))
-    {
-        Some(Ok(found)) => found,
-        _ => (None, report(SourceStatus::Failed(why), Duration::ZERO)),
+    // As for every other source, the last resort is the installed offline
+    // database, which is only open on an offline run.
+    let installed = |key: &str| match f.offline_db?.get(key, f.now, f.policy).ok()? {
+        Lookup::Fresh(e) | Lookup::Stale(e) | Lookup::Expired(e) => Some(e),
+        Lookup::Miss => None,
+    };
+    let old = || match f.cache.get(&old_key, f.now, f.policy).ok()? {
+        Lookup::Fresh(e) => from_cache(&e, SourceStatus::Ok).ok(),
+        Lookup::Stale(e) => from_cache(&e, SourceStatus::Stale).ok(),
+        _ => None,
+    };
+    let stale = |e: amivuln_cache::Entry| from_cache(&e, SourceStatus::Stale).ok();
+    let fail = |why: String, c: Option<Lookup>| {
+        usable(c)
+            .and_then(stale)
+            .or_else(|| installed(&key).and_then(stale))
+            .or_else(old)
+            .or_else(|| installed(&old_key).and_then(stale))
+            .unwrap_or_else(|| (None, report(SourceStatus::Failed(why), Duration::ZERO)))
     };
     if f.offline {
         return fail(
@@ -149,8 +192,9 @@ pub(super) async fn load_unpatched(
 
 /// Adds to each package of `release` (RHEL, Rocky Linux or `AlmaLinux`) the
 /// CVEs Red Hat lists as unfixed for it. A CVE the package already has an answer
-/// for, open or settled, keeps it; only the ones it cannot show are added, as
-/// affected with no fix. What was answered for another package says nothing:
+/// for, open or settled, keeps it; the ones it cannot show are added as affected
+/// with no fix, and an unverified one becomes that too when the entry is about
+/// this package. What was answered for another package says nothing:
 /// the same CVE can be fixed in one and not in the other.
 ///
 /// A package of a module stream also gets what Red Hat lists for that stream
@@ -198,20 +242,42 @@ pub(super) fn add_unpatched(
             (&a.cve, a_plain, a.state).cmp(&(&b.cve, b_plain, b.state))
         });
         unfixed.dedup_by(|(_, a), (_, b)| a.cve == b.cve);
-        for (_, u) in unfixed {
-            if target
-                .findings
-                .iter()
-                .chain(&target.resolved)
-                .any(|f| f.id == u.cve)
-            {
-                continue;
-            }
+        let in_module = target.package.in_module();
+        // What the package already says about each CVE: the place of an
+        // unverified finding, or nothing for an answer. Built once, as a kernel
+        // package has thousands of both entries and findings. Each CVE comes up
+        // once below, so what is added needs no entry here.
+        let mut known: BTreeMap<String, Option<usize>> = target
+            .resolved
+            .iter()
+            .map(|f| (f.id.clone(), None))
+            .collect();
+        for (place, f) in target.findings.iter().enumerate() {
+            let unverified = (f.verdict == Verdict::Unverified).then_some(place);
+            let entry = known.entry(f.id.clone()).or_default();
+            *entry = entry.or(unverified);
+        }
+        for (plain, u) in unfixed {
+            // An unverified CVE is not an answer: Red Hat's statement that the
+            // package has no fix replaces it. On a module package only the
+            // entry of its stream states that; the plain name is the package
+            // outside the module.
+            let unverified = match known.get(&u.cve) {
+                None => None,
+                Some(&Some(place)) if !(plain && in_module) => Some(place),
+                Some(_) => continue,
+            };
             let mut verdict = Verdict::Affected { fixed_in: None };
             apply_vex(&mut verdict, vex, &u.cve);
             let mut finding = Finding::new(u.cve.clone(), u.severity, verdict);
             finding.vendor_state = Some(u.state.as_str().to_owned());
-            target.findings.push(finding);
+            match unverified.and_then(|i| target.findings.get_mut(i)) {
+                Some(old) => {
+                    finding.severity = finding.severity.max(old.severity);
+                    *old = finding;
+                }
+                None => target.findings.push(finding),
+            }
             added = true;
         }
         if added {
@@ -251,6 +317,82 @@ mod tests {
             resolved: Vec::new(),
             running_kernel: false,
         }
+    }
+
+    #[tokio::test]
+    async fn offline_the_installed_database_answers_for_the_unfixed_list() {
+        let policy = amivuln_cache::Policy {
+            ttl: 1,
+            stale_max_age: 1,
+        };
+        let cache = amivuln_cache::Cache::in_memory().unwrap();
+        let installed = amivuln_cache::Cache::in_memory().unwrap();
+        installed
+            .put(
+                "redhat-oval-index:v2:9",
+                &index().to_reduced(),
+                None,
+                None,
+                0,
+            )
+            .unwrap();
+        let http =
+            amivuln_sources::http::HttpClient::new(amivuln_sources::http::HttpConfig::default())
+                .unwrap();
+        let fetcher = Fetcher {
+            http: &http,
+            cache: &cache,
+            now: 1000,
+            policy,
+            offline: true,
+            offline_db: Some(&installed),
+            nvd_http: None,
+        };
+        let (found, report) = load_unpatched(&fetcher, &Config::default(), 9).await;
+        assert_eq!(found, Some(index()));
+        assert_eq!(report.status, SourceStatus::Stale);
+        assert_eq!(report.age, Duration::from_secs(1000));
+    }
+
+    #[tokio::test]
+    async fn what_an_older_version_cached_still_lists_the_unfixed_cves() {
+        let policy = amivuln_cache::Policy {
+            ttl: 10,
+            stale_max_age: 100,
+        };
+        let cache = amivuln_cache::Cache::in_memory().unwrap();
+        cache
+            .put(
+                "redhat-oval-index:9",
+                b"CVE-2024-0001\tAffected\tImportant\topenssl\n",
+                None,
+                None,
+                0,
+            )
+            .unwrap();
+        let http =
+            amivuln_sources::http::HttpClient::new(amivuln_sources::http::HttpConfig::default())
+                .unwrap();
+        let at = |now| Fetcher {
+            http: &http,
+            cache: &cache,
+            now,
+            policy,
+            offline: true,
+            offline_db: None,
+            nvd_http: None,
+        };
+        for (now, expected) in [(5, SourceStatus::Ok), (50, SourceStatus::Stale)] {
+            let (found, report) = load_unpatched(&at(now), &Config::default(), 9).await;
+            let found = found.unwrap();
+            assert_eq!(found.for_component("openssl").count(), 1);
+            // It has no module builds, which the caller reports.
+            assert!(found.module_builds().is_none());
+            assert_eq!(report.status, expected);
+        }
+        let (found, report) = load_unpatched(&at(500), &Config::default(), 9).await;
+        assert!(found.is_none());
+        assert!(matches!(report.status, SourceStatus::Failed(_)));
     }
 
     #[test]
@@ -372,7 +514,7 @@ mod tests {
         report.package.source_name = Some("openssl".into());
         report.package.source_vr = Some("2-1.el9".into());
         report.package.version = Version::Rpm("1:2-1.el9".parse().unwrap());
-        let assessed = crate::pipeline::osv_assess(&report.package, &osv, &[]);
+        let assessed = crate::pipeline::osv_assess(&report.package, &osv, None, &[]);
         report.findings = assessed.findings;
         report.resolved = assessed.resolved;
         let mut reports = vec![report];
@@ -381,6 +523,84 @@ mod tests {
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].verdict, Verdict::Affected { fixed_in: None });
         assert_eq!(reports[0].resolved, []);
+    }
+
+    #[test]
+    fn an_unfixed_entry_upgrades_an_unverified_cve() {
+        // Unverified is not an answer: only another stream's fix matched, and
+        // Red Hat says this package has none.
+        let mut report = target("openssl", Ecosystem::Rhel(9), Vec::new());
+        report.findings = vec![Finding::new(
+            "CVE-2024-0001",
+            Severity::Unknown,
+            Verdict::Unverified,
+        )];
+        let mut reports = vec![report];
+        add_unpatched(&mut reports, 9, &index(), &[]);
+        let f = &reports[0].findings;
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].verdict, Verdict::Affected { fixed_in: None });
+        assert_eq!(f[0].severity, Severity::High);
+        assert!(f[0].vendor_state.is_some(), "{f:?}");
+    }
+
+    #[test]
+    fn on_a_module_package_only_its_stream_upgrades_an_unverified_cve() {
+        // The plain name is the package outside the module, which says nothing
+        // about whether the stream already holds the fix.
+        let index = UnpatchedIndex::from_reduced(
+            b"CVE-2099-0001\tFix deferred\tLow\tnodejs:22/nodejs\n\
+              CVE-2099-0002\tFix deferred\tLow\tnodejs\n",
+        )
+        .unwrap();
+        let mut report = target("nodejs", Ecosystem::Rhel(8), Vec::new());
+        report.package.module_stream = Some("nodejs:22".into());
+        report.findings = ["CVE-2099-0001", "CVE-2099-0002"]
+            .map(|id| Finding::new(id, Severity::Low, Verdict::Unverified))
+            .into();
+        let mut reports = vec![report];
+        add_unpatched(&mut reports, 8, &index, &[]);
+        let found: Vec<_> = reports[0]
+            .findings
+            .iter()
+            .map(|f| (f.id.as_str(), f.verdict == Verdict::Unverified))
+            .collect();
+        assert_eq!(found, [("CVE-2099-0001", false), ("CVE-2099-0002", true)]);
+    }
+
+    #[test]
+    fn a_package_with_thousands_of_cves_is_matched_without_rescanning_them() {
+        // As many as a few kernel packages have between them: looking through
+        // the findings for every entry takes several seconds here.
+        const MANY: usize = 30_000;
+        let id = |i: usize| format!("CVE-2099-{i:06}");
+        let lines: String = (0..MANY)
+            .map(|i| format!("{}\tAffected\tLow\topenssl\n", id(i)))
+            .collect::<Vec<_>>()
+            .concat();
+        let index = UnpatchedIndex::from_reduced(lines.as_bytes()).unwrap();
+        let finding = |i, verdict| Finding::new(id(i), Severity::Low, verdict);
+        let mut report = target("openssl", Ecosystem::Rhel(9), Vec::new());
+        // A third unverified, a third settled, a third new.
+        report.findings = (0..MANY / 3)
+            .map(|i| finding(i, Verdict::Unverified))
+            .collect();
+        report.resolved = (MANY / 3..2 * MANY / 3)
+            .map(|i| finding(i, Verdict::Patched))
+            .collect();
+        let mut reports = vec![report];
+        let started = std::time::Instant::now();
+        add_unpatched(&mut reports, 9, &index, &[]);
+        let took = started.elapsed();
+        assert_eq!(reports[0].findings.len(), 2 * MANY / 3);
+        assert!(
+            reports[0]
+                .findings
+                .iter()
+                .all(|f| f.verdict == Verdict::Affected { fixed_in: None })
+        );
+        assert_eq!(reports[0].resolved.len(), MANY / 3);
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
     }
 
     #[test]
