@@ -636,9 +636,10 @@ fn product_line(version: &Version) -> &str {
 }
 
 /// Whether a fix was built for another world than the package's: a module
-/// build cannot judge a package outside a module (ADR-0018), and on a package
-/// of a module stream a fix of another product line belongs to another stream
-/// (ADR-0021). Such a fix neither settles nor shapes the verdict.
+/// build cannot judge a package outside a module (ADR-0018), a build outside a
+/// module cannot judge a module package, and on a package of a module stream a
+/// fix of another product line belongs to another stream (ADR-0021). Such a fix
+/// neither settles nor shapes the verdict.
 fn another_world(pkg: &PackageRef, fix: &Version) -> bool {
     if !matches!(
         pkg.ecosystem,
@@ -649,17 +650,20 @@ fn another_world(pkg: &PackageRef, fix: &Version) -> bool {
     let Version::Rpm(evr) = fix else {
         return false;
     };
-    if !is_module_build(evr.to_string().as_str()) {
-        return false;
-    }
     let Version::Rpm(installed) = &pkg.version else {
-        return true;
+        return is_module_build(evr.to_string().as_str());
     };
+    // The rpm database states the stream; a version typed by hand only has the
+    // marker in its release. A few packages of a module have no marker.
+    let in_module = pkg.module_stream.is_some() || is_module_build(&installed.to_string());
+    if !is_module_build(evr.to_string().as_str()) {
+        return in_module;
+    }
+    if !in_module {
+        return true;
+    }
     // A module stream pins the product's major version, so another major is
     // another stream's build.
-    if !is_module_build(installed.to_string().as_str()) {
-        return true;
-    }
     product_line(&Version::Rpm(installed.clone())) != product_line(&Version::Rpm(evr.clone()))
 }
 
@@ -669,9 +673,9 @@ fn another_world(pkg: &PackageRef, fix: &Version) -> bool {
 /// - No fix named for this package: `querybatch` already matched this version
 ///   against the advisory's ranges, so this is an open issue: affected, with
 ///   nothing to move to.
-/// - Every fix named for it was built for another module stream (ADR-0021):
-///   whether the package is affected is unknown. Red Hat's unfixed entry for
-///   its stream still reports it as affected.
+/// - Every fix named for it was built for another world, such as another
+///   module stream (ADR-0021): whether the package is affected is unknown. Red
+///   Hat's unfixed entry for its stream still reports it as affected.
 /// - Otherwise: at or above any published fix of its own world is patched,
 ///   otherwise the lowest one is the fix to move to.
 fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<Verdict> {
@@ -709,10 +713,6 @@ fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<Verdict> {
             }
         })
         .collect();
-    // A fix of another world cannot judge this package: a module build never
-    // judges a package outside a module (ADR-0018), and on a package of a
-    // module stream a fix of another product line belongs to another stream
-    // (ADR-0021).
     let mut in_world: Vec<&Version> = Vec::new();
     for fix in &fixes {
         if !another_world(pkg, fix) {
@@ -720,7 +720,7 @@ fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<Verdict> {
         }
     }
     let Some(first) = in_world.first() else {
-        // Every fix belonged to another module stream: whether the package is
+        // Every fix belonged to another world: whether the package is
         // affected is unknown (ADR-0021).
         if fixes.is_empty() && own_version {
             // A Rocky Linux subpackage is judged by its source's release,
@@ -1990,6 +1990,55 @@ mod tests {
             let older = format!("1.42-1{}", fix.split_once("-439").unwrap().1);
             let inside = osv_findings(&package(&older), &osv, &no_vex());
             assert_eq!(inside.len(), 1, "{ecosystem:?} {older}");
+        }
+    }
+
+    #[test]
+    fn a_fix_outside_a_module_cannot_judge_a_module_package() {
+        // AlmaLinux 9 `nginx:1.22` was reported affected by the fix of the
+        // base `nginx` 1.20, whose epoch is higher.
+        for (ecosystem, osv_name) in [
+            (Ecosystem::Rhel(9), "Red Hat:enterprise_linux:9::appstream"),
+            (Ecosystem::Rocky(9), "Rocky Linux:9"),
+            (Ecosystem::Alma(9), "AlmaLinux:9"),
+        ] {
+            let doc = serde_json::json!({
+                "id": "RHSA-2099:0006",
+                "upstream": ["CVE-2099-0006"],
+                "affected": [{
+                    "package": {"name": "nginx", "ecosystem": osv_name},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [
+                        {"introduced": "0"}, {"fixed": "2:1.20.1-22.el9_6.2"}
+                    ]}]
+                }]
+            });
+            let osv = OsvData::parse_advisory(doc.to_string().as_bytes(), osv_name).unwrap();
+            let package = |version: &str, stream: Option<&str>| PackageRef {
+                ecosystem,
+                module_stream: stream.map(str::to_owned),
+                ..rhel_pkg("nginx", version)
+            };
+            // Below the base fix it read as affected, above it as patched. A
+            // package is in a module by its stream or by its release.
+            for module in [
+                package("1:1.22.1-5.module+el9.3.0+1+aaaaaaaa", None),
+                package("2:1.22.1-5.module_el9.3.0+1+aaaaaaaa", Some("nginx:1.22")),
+                package("1:1.22.1-5.el9", Some("nginx:1.22")),
+            ] {
+                let a = osv_assess(&module, &osv, &no_vex());
+                assert_eq!(a.resolved, [], "{ecosystem:?} {}", module.version);
+                assert_eq!(
+                    a.findings[0].verdict,
+                    Verdict::Unverified,
+                    "{ecosystem:?} {}",
+                    module.version
+                );
+            }
+            let base = package("2:1.20.1-20.el9", None);
+            assert!(matches!(
+                osv_findings(&base, &osv, &no_vex())[0].verdict,
+                Verdict::Affected { .. }
+            ));
         }
     }
 
