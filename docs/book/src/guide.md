@@ -328,8 +328,10 @@ source's version counts too, since it may differ from the binary's: write it as
 `upstream=name@version`. Without a source, on Debian, Ubuntu,
 Alpine and openSUSE, a name OSV holds no advisory under makes the result
 incomplete (exit 2), because it may be a binary's name; on Rocky Linux every
-package without a source does. The same applies to `name@version`, which
-cannot name a source: give the source package's name there, write the package
+package without a source does, and so does a subpackage whose source is named
+without its release (write `upstream` as the source rpm's file name). The same
+applies to `name@version`, which cannot name a source: give the source
+package's name there, write the package
 as a purl (see [Package lists](#package-lists)), or check an SBOM or the
 container itself. A package that never had an advisory, given without its
 source, is reported the same way (ADR-0019).

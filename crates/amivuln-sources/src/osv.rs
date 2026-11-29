@@ -563,6 +563,15 @@ impl OsvData {
             .collect()
     }
 
+    /// The `(package, fixed version)` pairs of each advisory that covers a CVE.
+    pub fn fixes_by_advisory(&self, cve: &str) -> impl Iterator<Item = &[(String, String)]> {
+        self.by_cve
+            .get(cve)
+            .into_iter()
+            .flatten()
+            .map(|e| e.fixes.as_slice())
+    }
+
     /// The most severe textual severity recorded for a CVE, when any.
     #[must_use]
     pub fn severity_for(&self, cve: &str) -> Option<&str> {
