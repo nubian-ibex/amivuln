@@ -17,8 +17,21 @@ the source says when the cause is the data itself: AlmaLinux 10 is always
 incomplete, because its advisories leave binary packages out (see
 [Data sources](sources.md#supported-distributions)).
 
+**The result says a release is past its support.** Its distributor no longer
+publishes security data for it, so the findings are a lower bound and the result
+is incomplete (exit 2), also for a container or a package list of that release.
+Upgrade to a supported release. Extended support (Debian ELTS, Ubuntu Pro, Red
+Hat ELS) is not read, so a system that has it reads the same way. If the date is
+wrong, for example because Fedora moved it, update amivuln or open an issue.
+
 **Why is a package "unverified"?** The distribution has no statement about it.
 It is listed apart and does not fail a build unless you pass `--strict`.
+
+**Why does a module package have so many unverified CVEs?** Advisories are
+published per module stream, and only the fixes of the installed stream judge a
+package. A CVE whose matched fixes are all of other streams is unverified, often
+because the installed build already is the fix of its own stream, which the data
+cannot show. See [Supported distributions](sources.md#supported-distributions).
 
 **My `updates` repository is disabled.** amivuln looks at Fedora's published
 `updates` data regardless of your local repository configuration, so it can

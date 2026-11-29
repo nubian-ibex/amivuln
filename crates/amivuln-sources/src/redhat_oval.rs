@@ -1,24 +1,26 @@
 // SPDX-FileCopyrightText: 2026 amivuln contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Red Hat CVEs that have no fix yet, from Red Hat's OVAL "including
-//! unpatched" file (ADR-0014).
+//! What Red Hat's OVAL "including unpatched" file adds to OSV: the CVEs that
+//! have no fix yet (ADR-0014) and the module stream each module build belongs
+//! to (ADR-0023).
 //!
 //! OSV holds only Red Hat advisories that shipped a fix, so a CVE Red Hat has
 //! not fixed is invisible there. The OVAL v2 file for a RHEL release lists them
 //! with a resolution state per component. It is a `.bz2` of about 11 MB that
 //! expands to about 650 MB of XML, so it is streamed through bounded readers and
-//! reduced to `(component, CVE, state, severity)`; only that is kept.
+//! reduced to `(component, CVE, state, severity)` and `(build id, stream)`;
+//! only that is kept.
 //!
 //! The data is published by Red Hat under CC BY 4.0: what is redistributed from
 //! it must credit Red Hat and link to the original.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufReader, Read};
 
-use amivuln_core::Severity;
+use amivuln_core::{Severity, module_build_id};
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 
 use crate::is_cve_id;
 
@@ -30,6 +32,10 @@ pub const MAX_EXPANDED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_DEPTH: usize = 24;
 /// Most entries kept; the real index has under 100,000.
 const MAX_ENTRIES: usize = 2_000_000;
+/// Most modules one `<criteria>` may require; the real data requires one.
+const MAX_MODULES_PER_CRITERIA: usize = 16;
+/// Most module builds under one `<criteria>`; the real data has 17 at most.
+const MAX_BUILDS_PER_CRITERIA: usize = 4096;
 
 /// Why the file could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -94,7 +100,121 @@ pub struct Unpatched {
     pub severity: Severity,
 }
 
-/// Unfixed CVEs by component name (a source or binary package name).
+/// The module streams of Red Hat's module builds, by build id.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ModuleBuilds(BTreeMap<String, BTreeSet<String>>);
+
+/// A stream as compared: the `-devel` companion of a module (`virt-devel:rhel`)
+/// is built with it and shares its build ids.
+fn without_devel(stream: &str) -> (&str, &str) {
+    let (name, rest) = stream.split_once(':').unwrap_or((stream, ""));
+    (name.strip_suffix("-devel").unwrap_or(name), rest)
+}
+
+impl ModuleBuilds {
+    /// Whether the module build named in `version` is of `stream`
+    /// (`nodejs:22`). False for a build the file does not list.
+    #[must_use]
+    pub fn built_for(&self, version: &str, stream: &str) -> bool {
+        module_build_id(version)
+            .and_then(|id| self.0.get(id))
+            .is_some_and(|streams| {
+                streams
+                    .iter()
+                    .any(|s| without_devel(s) == without_devel(stream))
+            })
+    }
+}
+
+/// What one `<criteria>` element holds: the modules it requires, and the module
+/// builds named under it that no inner element has given a module.
+#[derive(Default)]
+struct Criteria {
+    alternatives: bool,
+    modules: BTreeSet<String>,
+    builds: BTreeSet<String>,
+}
+
+fn attribute(element: &BytesStart<'_>, name: &str) -> Option<String> {
+    element
+        .attributes()
+        .flatten()
+        .find(|a| a.key.as_ref() == name)
+        .and_then(|a| a.normalized_value(XmlVersion::Implicit1_0).ok())
+        .map(std::borrow::Cow::into_owned)
+}
+
+impl Definition {
+    /// Takes the text of an element that ends inside the definition.
+    fn read(&mut self, name: &str, parent: Option<&str>, text: &str, resolving: bool) {
+        match (name, parent) {
+            ("cve", Some("advisory")) if is_cve_id(text) => self.cves.push(text.to_owned()),
+            ("severity", Some("advisory")) => self.severity = Some(text.to_owned()),
+            ("component", Some("resolution")) => {
+                if let Some((_, components)) = self.resolutions.last_mut()
+                    && resolving
+                {
+                    components.push(text.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A `name:stream` that can be kept in a line of the reduced form.
+fn is_stream(text: &str) -> bool {
+    text.contains(':')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":._+-".contains(&b))
+}
+
+impl Criteria {
+    /// Reads a `<criterion>`: `Module nodejs:22 is enabled`, or `nodejs is
+    /// earlier than 1:22.23.4-2.module+el8.10.0+25285+c731a801`.
+    fn read(&mut self, criterion: &BytesStart<'_>) -> Result<(), OvalError> {
+        let (mut comment, mut negated) = (None, false);
+        // The attributes are walked once: the file has millions of criteria.
+        for a in criterion.attributes().flatten() {
+            match a.key.as_ref() {
+                "comment" => comment = a.normalized_value(XmlVersion::Implicit1_0).ok(),
+                "negate" => negated = a.value.as_ref() == "true",
+                _ => {}
+            }
+        }
+        let Some(comment) = comment.filter(|_| !negated) else {
+            return Ok(());
+        };
+        if let Some(module) = comment
+            .strip_prefix("Module ")
+            .and_then(|c| c.strip_suffix(" is enabled"))
+        {
+            if is_stream(module) {
+                self.modules.insert(module.to_owned());
+            }
+        } else if let Some((_, version)) = comment.split_once(" is earlier than ")
+            && let Some(id) = module_build_id(version)
+        {
+            self.builds.insert(id.to_owned());
+        }
+        self.bounded()
+    }
+
+    /// Every module of an element is paired with every build under it, so both
+    /// numbers are limited.
+    fn bounded(&self) -> Result<(), OvalError> {
+        if self.modules.len() > MAX_MODULES_PER_CRITERIA
+            || self.builds.len() > MAX_BUILDS_PER_CRITERIA
+        {
+            return Err(OvalError::Bomb);
+        }
+        Ok(())
+    }
+}
+
+/// Unfixed CVEs by component name (a source or binary package name), and the
+/// module builds.
 ///
 /// A CVE is listed against every sub-package it touches (the kernel alone has
 /// hundreds), so the 12,000 rows are kept once and each component points at
@@ -103,6 +223,7 @@ pub struct Unpatched {
 pub struct UnpatchedIndex {
     rows: Vec<Unpatched>,
     by_component: BTreeMap<String, Vec<u32>>,
+    builds: ModuleBuilds,
 }
 
 fn severity_of(text: &str) -> Severity {
@@ -157,6 +278,7 @@ impl UnpatchedIndex {
         let mut text = String::new();
         let mut def: Option<Definition> = None;
         let mut state: Option<State> = None;
+        let mut criteria: Vec<Criteria> = Vec::new();
         let mut index = Self::default();
         let mut entries = 0usize;
         loop {
@@ -181,16 +303,17 @@ impl UnpatchedIndex {
                             });
                             def = vulnerability.then(Definition::default);
                         }
+                        "criteria" => criteria.push(Criteria {
+                            alternatives: attribute(&e, "operator").is_some_and(|o| o == "OR"),
+                            ..Criteria::default()
+                        }),
+                        "criterion" => {
+                            if let Some(open) = criteria.last_mut() {
+                                open.read(&e)?;
+                            }
+                        }
                         "resolution" if def.is_some() => {
-                            state = e
-                                .attributes()
-                                .flatten()
-                                .find(|a| a.key.as_ref() == "state")
-                                .and_then(|a| {
-                                    a.normalized_value(XmlVersion::Implicit1_0)
-                                        .ok()
-                                        .and_then(|v| State::parse(&v))
-                                });
+                            state = attribute(&e, "state").and_then(|v| State::parse(&v));
                             if let (Some(d), Some(s)) = (def.as_mut(), state) {
                                 d.resolutions.push((s, Vec::new()));
                             }
@@ -198,6 +321,13 @@ impl UnpatchedIndex {
                         _ => {}
                     }
                     path.push(name);
+                }
+                Event::Empty(e) => {
+                    if e.local_name().as_ref() == "criterion"
+                        && let Some(open) = criteria.last_mut()
+                    {
+                        open.read(&e)?;
+                    }
                 }
                 Event::Text(t) => {
                     if def.is_some() {
@@ -208,25 +338,15 @@ impl UnpatchedIndex {
                     let name = path.pop().unwrap_or_default();
                     if let Some(d) = def.as_mut() {
                         let parent = path.last().map(String::as_str);
-                        match (name.as_str(), parent) {
-                            ("cve", Some("advisory")) if is_cve_id(text.trim()) => {
-                                d.cves.push(text.trim().to_owned());
-                            }
-                            ("severity", Some("advisory")) => {
-                                d.severity = Some(text.trim().to_owned());
-                            }
-                            ("component", Some("resolution")) => {
-                                if let Some((_, components)) = d.resolutions.last_mut()
-                                    && state.is_some()
-                                {
-                                    components.push(text.trim().to_owned());
-                                }
-                            }
-                            _ => {}
-                        }
+                        d.read(&name, parent, text.trim(), state.is_some());
                     }
                     if name == "resolution" {
                         state = None;
+                    }
+                    if name == "criteria"
+                        && let Some(closed) = criteria.pop()
+                    {
+                        entries = index.add_builds(closed, criteria.last_mut(), entries)?;
                     }
                     if name == "definition"
                         && let Some(d) = def.take()
@@ -255,7 +375,8 @@ impl UnpatchedIndex {
             .map_or(Severity::Unknown, severity_of);
         for (state, components) in def.resolutions {
             for cve in &def.cves {
-                entries += components.len();
+                // A row takes memory even when no component points at it.
+                entries += components.len().max(1);
                 if entries > MAX_ENTRIES {
                     return Err(OvalError::Bomb);
                 }
@@ -274,6 +395,41 @@ impl UnpatchedIndex {
             }
         }
         Ok(entries)
+    }
+
+    /// Gives the builds under a `<criteria>` to the module it requires, or to
+    /// the element around it when it requires none.
+    fn add_builds(
+        &mut self,
+        closed: Criteria,
+        parent: Option<&mut Criteria>,
+        mut entries: usize,
+    ) -> Result<usize, OvalError> {
+        if closed.modules.is_empty() {
+            if let Some(parent) = parent {
+                parent.builds.extend(closed.builds);
+                parent.bounded()?;
+            }
+        } else if !closed.alternatives {
+            // The work counts, not only what is new: a file may say the same
+            // builds again and again.
+            entries += closed.builds.len() * closed.modules.len();
+            if entries > MAX_ENTRIES {
+                return Err(OvalError::Bomb);
+            }
+            for id in closed.builds {
+                let streams = self.builds.0.entry(id).or_default();
+                streams.extend(closed.modules.iter().cloned());
+            }
+        }
+        Ok(entries)
+    }
+
+    /// The module streams of the builds the file names; `None` when it names
+    /// none, so nothing can be told from it.
+    #[must_use]
+    pub fn module_builds(&self) -> Option<&ModuleBuilds> {
+        (!self.builds.0.is_empty()).then_some(&self.builds)
     }
 
     /// The unfixed CVEs of a component, in the order of their CVE ids.
@@ -313,9 +469,10 @@ impl UnpatchedIndex {
         }
     }
 
-    /// The reduced form kept in the cache: one tab-separated line per row
-    /// (CVE, state, severity, components), so the 650 MB of XML is read once
-    /// per refresh, not once per run.
+    /// The reduced form kept in the cache, so the 650 MB of XML is read once
+    /// per refresh, not once per run: one tab-separated line per row (CVE,
+    /// state, severity, components), then one per module build (`module`, build
+    /// id, streams).
     #[must_use]
     pub fn to_reduced(&self) -> Vec<u8> {
         let mut components_of: Vec<Vec<&str>> = vec![Vec::new(); self.rows.len()];
@@ -340,6 +497,15 @@ impl UnpatchedIndex {
             out.push_str(&components.join(" "));
             out.push('\n');
         }
+        for (id, streams) in &self.builds.0 {
+            out.push_str("module\t");
+            out.push_str(id);
+            for (i, stream) in streams.iter().enumerate() {
+                out.push(if i == 0 { '\t' } else { ' ' });
+                out.push_str(stream);
+            }
+            out.push('\n');
+        }
         out.into_bytes()
     }
 
@@ -355,6 +521,19 @@ impl UnpatchedIndex {
         let mut entries = 0usize;
         for line in text.lines() {
             let mut f = line.split('\t');
+            if let Some(module) = line.strip_prefix("module\t") {
+                let (id, streams) = module
+                    .split_once('\t')
+                    .filter(|(_, streams)| streams.split(' ').all(is_stream))
+                    .ok_or_else(|| bad("has a bad module build"))?;
+                let closed = Criteria {
+                    alternatives: false,
+                    modules: streams.split(' ').map(str::to_owned).collect(),
+                    builds: BTreeSet::from([id.to_owned()]),
+                };
+                entries = index.add_builds(closed, None, entries)?;
+                continue;
+            }
             let (Some(cve), Some(state), Some(severity), Some(components), None) =
                 (f.next(), f.next(), f.next(), f.next(), f.next())
             else {
@@ -438,6 +617,152 @@ mod tests {
         assert!(UnpatchedIndex::from_reduced(b"CVE-2024-0001\tAffected\n").is_err());
         assert!(UnpatchedIndex::from_reduced(b"not-a-cve\tAffected\tLow\ta\n").is_err());
         assert!(UnpatchedIndex::from_reduced(b"CVE-2024-0001\tNope\tLow\ta\n").is_err());
+    }
+
+    #[test]
+    fn a_module_build_belongs_to_the_streams_its_criteria_require() {
+        let index = UnpatchedIndex::parse_bz2(include_bytes!(
+            "../../../tests/fixtures/redhat-oval/modules.oval.xml.bz2"
+        ))
+        .unwrap();
+        let builds = index.module_builds().unwrap();
+        let version = |release: &str| format!("1:1.22.1-9.module+el9.4.0+{release}");
+        // Any package of the build, whatever its version.
+        assert!(builds.built_for(&version("200+bbbbbbbb"), "nginx:1.22"));
+        assert!(builds.built_for(&version("200+bbbbbbbb.1"), "nginx:1.22"));
+        assert!(builds.built_for(&version("200+bbbbbbbb"), "nginx-devel:1.22"));
+        assert!(!builds.built_for(&version("200+bbbbbbbb"), "nginx:1.24"));
+        assert!(!builds.built_for(&version("300+cccccccc"), "nginx:1.22"));
+        // Not listed, and not a module build.
+        assert!(!builds.built_for(&version("999+bbbbbbbb"), "nginx:1.22"));
+        assert!(!builds.built_for("1:1.22.1-9.el9", "nginx:1.22"));
+        let back = UnpatchedIndex::from_reduced(&index.to_reduced()).unwrap();
+        assert_eq!(index, back);
+        assert!(UnpatchedIndex::from_reduced(b"module\t200+bb\n").is_err());
+        assert!(UnpatchedIndex::from_reduced(b"module\t200+bb\tnginx\n").is_err());
+    }
+
+    #[test]
+    fn an_index_that_names_no_module_build_says_so() {
+        // So does the reduced form written before module builds were kept.
+        let index = UnpatchedIndex::parse_xml(XML.as_bytes()).unwrap();
+        assert!(index.module_builds().is_none());
+    }
+
+    #[test]
+    fn a_build_outside_a_module_criterion_gets_no_stream() {
+        let xml = XML.replace(
+            "</definitions>",
+            r#"<definition class="patch"><criteria operator="OR">
+ <criteria operator="AND"><criterion comment="Module a:1 is enabled"/></criteria>
+ <criteria operator="AND"><criterion comment="a is earlier than 0:1-1.module+el9.0.0+1+aa"/></criteria>
+ <criteria operator="OR"><criterion comment="Module b:1 is enabled"/>
+  <criterion comment="b is earlier than 0:1-1.module+el9.0.0+2+bb"/></criteria>
+</criteria></definition></definitions>"#,
+        );
+        let index = UnpatchedIndex::parse_xml(xml.as_bytes()).unwrap();
+        assert!(index.module_builds().is_none(), "{:?}", index.builds);
+    }
+
+    /// One `<criteria>` with the given criterion comments.
+    fn criteria_of(comments: impl Iterator<Item = String>) -> String {
+        let criteria = comments
+            .map(|c| format!(r#"<criterion comment="{c}"/>"#))
+            .collect::<Vec<_>>()
+            .concat();
+        XML.replace(
+            "</definitions>",
+            &format!(
+                r#"<definition class="patch"><criteria operator="AND">{criteria}</criteria></definition></definitions>"#
+            ),
+        )
+    }
+
+    #[test]
+    fn a_hostile_file_cannot_multiply_the_work_on_module_builds() {
+        let module = |i: usize| format!("Module a:{i} is enabled");
+        let build = |i: usize| format!("a is earlier than 0:1-1.module+el9.0.0+{i}+aa");
+        // A module required over and over is one module.
+        let repeated = criteria_of((0..1000).map(|_| module(1)).chain([build(1)]));
+        let index = UnpatchedIndex::parse_xml(repeated.as_bytes()).unwrap();
+        assert_eq!(index.builds.0["1+aa"].len(), 1);
+        let mut read = Criteria::default();
+        for _ in 0..3 {
+            read.read(&BytesStart::from_content(
+                r#"criterion comment="Module a:1 is enabled""#,
+                9,
+            ))
+            .unwrap();
+        }
+        assert_eq!(read.modules.len(), 1);
+        // Real files require one module and name a handful of builds under it.
+        for hostile in [
+            criteria_of((0..100).map(module)),
+            criteria_of((0..10_000).map(build)),
+        ] {
+            assert!(matches!(
+                UnpatchedIndex::parse_xml(hostile.as_bytes()),
+                Err(OvalError::Bomb)
+            ));
+        }
+        // So do builds handed up to an outer element, where they pile up.
+        let handed_up = XML.replace(
+            "</definitions>",
+            &format!(
+                r#"<definition class="patch"><criteria>{}</criteria></definition></definitions>"#,
+                (0..10_000)
+                    .map(|i| format!(
+                        r#"<criteria><criterion comment="{}"/></criteria>"#,
+                        build(i)
+                    ))
+                    .collect::<Vec<_>>()
+                    .concat()
+            ),
+        );
+        assert!(matches!(
+            UnpatchedIndex::parse_xml(handed_up.as_bytes()),
+            Err(OvalError::Bomb)
+        ));
+    }
+
+    #[test]
+    fn saying_a_module_build_again_still_counts_toward_the_limit() {
+        let closed = || Criteria {
+            modules: ["a:1".to_owned()].into_iter().collect(),
+            builds: BTreeSet::from(["1+aa".to_owned()]),
+            ..Criteria::default()
+        };
+        let mut index = UnpatchedIndex::default();
+        assert_eq!(index.add_builds(closed(), None, 0).unwrap(), 1);
+        assert!(matches!(
+            index.add_builds(closed(), None, MAX_ENTRIES),
+            Err(OvalError::Bomb)
+        ));
+    }
+
+    #[test]
+    fn resolutions_without_a_component_count_toward_the_limit() {
+        // Every CVE of a definition is paired with every resolution, so 100 KB
+        // of XML names two million rows with no component to count.
+        let cves: String = (0..2001)
+            .map(|i| format!("<cve>CVE-2099-{i:06}</cve>"))
+            .collect::<Vec<_>>()
+            .concat();
+        let resolutions = r#"<resolution state="Affected"/>"#.to_owned()
+            + &r#"<resolution state="Affected"></resolution>"#.repeat(1000);
+        let hostile = XML.replace(
+            "</definitions>",
+            &format!(
+                r#"<definition class="vulnerability"><metadata><advisory>{cves}<affected>{resolutions}</affected></advisory></metadata></definition></definitions>"#
+            ),
+        );
+        assert!(hostile.len() < 200_000);
+        let read = UnpatchedIndex::parse_xml(hostile.as_bytes());
+        assert!(
+            matches!(read, Err(OvalError::Bomb)),
+            "{:?} rows kept",
+            read.map(|index| index.rows.len())
+        );
     }
 
     #[test]

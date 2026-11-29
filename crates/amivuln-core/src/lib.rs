@@ -19,6 +19,7 @@ mod process;
 mod report;
 mod score;
 mod source;
+mod support;
 mod vex;
 
 pub use baseline::{Baseline, BaselineError, parse_baseline};
@@ -28,7 +29,9 @@ pub use matching::{
     DistroStatus, EpssInfo, Finding, KevInfo, Mitigation, Severity, Verdict, classify,
     sort_findings,
 };
-pub use package::{Ecosystem, PackageRef, Provenance, UpstreamInfo, Version, is_module_build};
+pub use package::{
+    Ecosystem, PackageRef, Provenance, UpstreamInfo, Version, is_module_build, module_build_id,
+};
 pub use pending::{CveAnswer, CveHit, CveState, PendingUpdate, cve_answers, pending_updates};
 pub use process::{ProcessError, ProcessOutput, ProcessRunner, ProcessStream, Program};
 pub use report::{
@@ -37,6 +40,7 @@ pub use report::{
 };
 pub use score::{Grade, Score, score};
 pub use source::{SourceId, SourceReport, SourceStatus, is_complete};
+pub use support::{Day, PastSupport};
 pub use vex::{VexStatement, apply_vex, parse_vex};
 
 /// Makes `cargo test` run the code examples in the README.

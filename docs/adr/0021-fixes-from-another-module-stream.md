@@ -3,6 +3,8 @@
 - Status: Accepted (2026-11-27, by the maintainer)
 - Date: 2026-11-26
 - Amends: ADR-0018, ADR-0020
+- Superseded by: ADR-0023 (proposed) for RHEL; in force for Rocky Linux and
+  AlmaLinux
 
 ## Context
 
@@ -57,3 +59,12 @@ Option 1, for a package of the Red Hat family:
   with the same major would be judged as one. None is known.
 - Rebuilds that ship a fix before Red Hat's file drops it read as affected until
   then (as ADR-0020 already has).
+
+## Amendment (2026-11-28, proposed)
+
+The reverse of the first rule holds too: a fix built outside a module cannot
+judge a module package, one whose release carries the module marker or that
+states a stream. AlmaLinux 9 `nginx:1.22` was reported affected by
+CVE-2022-41741 with the fix `2:1.20.1-22.el9_6.2.alma.1` of the base package,
+whose epoch is higher; a module version above a base fix read as patched by it.
+Both read as unverified now.

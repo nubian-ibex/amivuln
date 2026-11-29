@@ -15,6 +15,7 @@ use amivuln_sources::fedora::Updateinfo;
 use amivuln_sources::glsa::GlsaData;
 use amivuln_sources::kev::Kev;
 use amivuln_sources::osv::OsvData;
+use amivuln_sources::redhat_oval::ModuleBuilds;
 
 /// How serious a verdict is, so statements about one CVE can be merged.
 fn rank(v: &Verdict) -> u8 {
@@ -273,14 +274,23 @@ pub fn fedora_assess(pkg: &PackageRef, info: &Updateinfo, vex: &[VexStatement]) 
 /// installed build means the build is affected. An advisory that matched this
 /// version but records no fix at all is an open issue: affected, with no
 /// version to move to.
+///
+/// A RHEL module fix judges nothing here: see [`osv_assess`].
 #[must_use]
 pub fn osv_findings(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Vec<Finding> {
-    osv_assess(pkg, osv, vex).findings
+    osv_assess(pkg, osv, None, vex).findings
 }
 
-/// Like [`osv_findings`], keeping the settled CVEs too.
+/// Like [`osv_findings`], keeping the settled CVEs too. `builds` are the module
+/// streams of Red Hat's module builds, which tell whether a module fix applies
+/// to a RHEL package (ADR-0023); without them none does.
 #[must_use]
-pub fn osv_assess(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Assessment {
+pub fn osv_assess(
+    pkg: &PackageRef,
+    osv: &OsvData,
+    builds: Option<&ModuleBuilds>,
+    vex: &[VexStatement],
+) -> Assessment {
     if let Version::Semver(installed) = &pkg.version {
         return osv_language_assessment(pkg, installed, osv, vex);
     }
@@ -289,7 +299,9 @@ pub fn osv_assess(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Asse
     cves.sort_unstable();
     cves.dedup();
     for cve in cves {
-        let mut verdict = judge(pkg, osv, &cve);
+        let Some(mut verdict) = judge(pkg, osv, builds, &cve) else {
+            continue;
+        };
         apply_vex(&mut verdict, vex, &cve);
         by_cve.insert(cve, verdict);
     }
@@ -297,7 +309,7 @@ pub fn osv_assess(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Asse
         .into_iter()
         .partition(|(_, v)| matches!(v, Verdict::Affected { .. } | Verdict::Unverified));
     let make = |(id, verdict): (String, Verdict)| {
-        let severity = osv_severity(osv.severity_for(&id));
+        let severity = osv_severity(osv.severity_for(&id, pkg.osv_name()));
         Finding::new(id, severity, verdict)
     };
     let mut assessment = Assessment {
@@ -309,45 +321,320 @@ pub fn osv_assess(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Asse
     assessment
 }
 
-/// The verdict of a Rocky Linux subpackage whose version is not its source's,
-/// for a CVE filed under the source name alone: the fix compares against the
-/// source's release. The epoch is left out of both, as the source's is not
-/// known (ADR-0018).
-fn source_release_verdict(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<Verdict> {
-    let (Ecosystem::Rocky(_), Some(source), Some(vr)) =
+/// How Rocky Linux's errata write an rpm version whose epoch has two or more
+/// digits: only the last one is kept (`bind` has epoch 32 and its fixes say 2,
+/// `libpcap` 14 and 4), on releases 8, 9 and 10. Returns the whole epoch and the
+/// version as the errata would write it (ADR-0018).
+pub(crate) fn rocky_cut_epoch(eco: Ecosystem, version: &str) -> Option<(&str, String)> {
+    let (epoch, rest) = version.split_once(':')?;
+    if !matches!(eco, Ecosystem::Rocky(_))
+        || epoch.len() < 2
+        || !epoch.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let last = epoch.get(epoch.len() - 1..)?;
+    Some((epoch, format!("{last}:{rest}")))
+}
+
+/// `fix` with the epoch of `pkg` where the errata cut it: compared as written,
+/// every old build would read as patched.
+fn restore_epoch(pkg: &PackageRef, fix: &str) -> String {
+    let installed = pkg.version.to_string();
+    let Some((epoch, written)) = rocky_cut_epoch(pkg.ecosystem, &installed) else {
+        return fix.to_owned();
+    };
+    match (written.split_once(':'), fix.split_once(':')) {
+        (Some((cut, _)), Some((stated, rest))) if cut == stated => format!("{epoch}:{rest}"),
+        _ => fix.to_owned(),
+    }
+}
+
+fn rpm_version(text: &str) -> Version {
+    Version::Rpm(text.parse().unwrap_or_else(|never| match never {}))
+}
+
+/// Whether the package's version and release are its source's: stated as such,
+/// or not stated apart.
+fn has_source_release(pkg: &PackageRef) -> bool {
+    let Version::Rpm(installed) = &pkg.version else {
+        return false;
+    };
+    let own = match installed.release() {
+        Some(release) => format!("{}-{release}", installed.version()),
+        None => installed.version().to_owned(),
+    };
+    pkg.source_vr.as_ref().is_none_or(|source| *source == own)
+}
+
+/// Whether a fix filed under the source of a Rocky Linux package is compared
+/// with it epochs and all, as OSV compares them. A subpackage with an epoch of
+/// its own has none or its source has none (`perl-doc`, `mod_ssl`), so two
+/// stated epochs are two of one history (`skopeo` went from 2 to 3). And the
+/// two are of different lines when one is a module build and the other not, or
+/// both are module builds of different versions (`numpy` of the python38 module
+/// beside the python27 one).
+fn keeps_epochs(pkg: &PackageRef, fix: &Version) -> bool {
+    let (Ecosystem::Rocky(_), Version::Rpm(installed), Version::Rpm(fix)) =
+        (pkg.ecosystem, &pkg.version, fix)
+    else {
+        return false;
+    };
+    // A source of another release has a version of its own to compare.
+    if !has_source_release(pkg) || fix.epoch() == installed.epoch() {
+        return false;
+    }
+    let both_stated = installed.epoch() != "0" && fix.epoch() != "0";
+    match (
+        is_module_build(&installed.to_string()),
+        is_module_build(&fix.to_string()),
+    ) {
+        (false, false) => both_stated,
+        (true, true) => both_stated || installed.version() != fix.version(),
+        _ => true,
+    }
+}
+
+/// The two sides of comparing a package with a fix filed under its source: the
+/// source's release and the fix's, without epochs, as the source's is not
+/// known (ADR-0018); both whole where `keeps_epochs`.
+fn source_pair(pkg: &PackageRef, fix: &str) -> (Version, Version) {
+    let whole = rpm_version(fix);
+    if keeps_epochs(pkg, &whole) {
+        return (pkg.version.clone(), whole);
+    }
+    let release = |text: &str| rpm_version(text.split_once(':').map_or(text, |(_, rest)| rest));
+    let installed = pkg
+        .source_vr
+        .clone()
+        .unwrap_or_else(|| pkg.version.to_string());
+    (release(&installed), release(fix))
+}
+
+/// Where a package stands against one advisory.
+#[derive(Clone, Copy, PartialEq)]
+enum Standing {
+    /// A fix can judge it and the build is below one of the advisory's, so OSV
+    /// returns the advisory when the comparison is right.
+    Open,
+    /// A fix can judge it and the build is below none.
+    Held,
+    /// The advisory has no fix that can judge it.
+    Silent,
+}
+
+/// Where a Rocky Linux package stands against the fixes of one advisory: its
+/// own when the advisory names it, otherwise its source's. Beside a source of
+/// another stream, a fix a package of its own version holds settles nothing, as
+/// in `source_release_verdict`.
+fn standing(pkg: &PackageRef, fixes: &[(String, String)]) -> Standing {
+    // The two sides of each fix filed under `wanted`, when one can judge.
+    let judging = |wanted: &str, own: bool| {
+        let named: Vec<_> = fixes
+            .iter()
+            .filter(|(name, _)| name == wanted)
+            .map(|(_, fix)| restore_epoch(pkg, fix))
+            .collect();
+        named
+            .iter()
+            .any(|fix| !another_world(pkg, &rpm_version(fix), None))
+            .then(|| {
+                named
+                    .iter()
+                    .map(|fix| {
+                        if own {
+                            (pkg.version.clone(), rpm_version(fix))
+                        } else {
+                            source_pair(pkg, fix)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+    };
+    let source = pkg.source_name.as_deref();
+    let foreign_source = !has_source_release(pkg)
+        && fixes.iter().any(|(name, _)| Some(name.as_str()) == source)
+        && source.and_then(|source| judging(source, false)).is_none();
+    let pairs =
+        judging(&pkg.name, true).or_else(|| source.and_then(|source| judging(source, false)));
+    match pairs {
+        None => Standing::Silent,
+        Some(pairs)
+            if pairs
+                .iter()
+                .any(|(installed, fix)| installed.compare(fix) == Some(Ordering::Less)) =>
+        {
+            Standing::Open
+        }
+        Some(_) if foreign_source => Standing::Silent,
+        Some(_) => Standing::Held,
+    }
+}
+
+/// Whether OSV, asked about the installed version itself, returns an advisory
+/// with these fixes: it names no fix for the package or its source, or the
+/// version asked is below one. A source of another release than the package is
+/// asked from epoch 0 on (ADR-0018). What OSV returned for a package asked
+/// about no other version counts as it is.
+fn returned_for_installed(pkg: &PackageRef, fixes: &[(String, String)]) -> bool {
+    let subpackage = pkg
+        .source_name
+        .as_ref()
+        .is_some_and(|source| *source != pkg.name);
+    if !subpackage && rocky_cut_epoch(pkg.ecosystem, &pkg.version.to_string()).is_none() {
+        return true;
+    }
+    let own_release = has_source_release(pkg);
+    let mut named = false;
+    for (name, fix) in fixes {
+        let of_source = *name != pkg.name && Some(name) == pkg.source_name.as_ref();
+        if *name != pkg.name && !of_source {
+            continue;
+        }
+        named = true;
+        let below = match &pkg.source_vr {
+            Some(source) if of_source && !own_release => {
+                rpm_version(&format!("0:{source}")).compare(&rpm_version(fix))
+            }
+            _ => pkg.version.compare(&rpm_version(&restore_epoch(pkg, fix))),
+        };
+        if below == Some(Ordering::Less) {
+            return true;
+        }
+    }
+    !named
+}
+
+/// The fixes a CVE is judged by, or `None` when nothing says anything about it.
+///
+/// Rocky Linux is asked wider questions than the installed version: a
+/// subpackage's source from epoch 0 on, and a cut epoch (ADR-0018). They bring
+/// back advisories the build already satisfies and fixes of other module
+/// streams, which OSV leaves out otherwise, and they must change nothing. Only
+/// the advisories open for the build count: an earlier minor's fix says nothing
+/// about a later one. A satisfied one is no answer, as it is none for the
+/// source package: Red Hat's unfixed entry is still shown (ADR-0014). Without
+/// an open or a satisfied one the installed version returns, those that cannot
+/// judge the build and that it returns leave the CVE unknown.
+fn fixes_to_judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<Vec<(String, String)>> {
+    if !matches!(
+        (pkg.ecosystem, &pkg.version),
+        (Ecosystem::Rocky(_), Version::Rpm(_))
+    ) {
+        return Some(osv.fixes_for(cve));
+    }
+    let advisories: Vec<_> = osv
+        .fixes_by_advisory(cve)
+        .map(|fixes| (standing(pkg, fixes), fixes))
+        .collect();
+    fixes_where(&advisories, |at, _| at == Standing::Open).or_else(|| {
+        let settled = advisories
+            .iter()
+            .any(|(at, fixes)| *at == Standing::Held && returned_for_installed(pkg, fixes));
+        if settled {
+            return None;
+        }
+        fixes_where(&advisories, |at, fixes| {
+            at == Standing::Silent && returned_for_installed(pkg, fixes)
+        })
+    })
+}
+
+/// The fixes of the advisories `counts` accepts, when it accepts any.
+fn fixes_where(
+    advisories: &[(Standing, &[(String, String)])],
+    counts: impl Fn(Standing, &[(String, String)]) -> bool,
+) -> Option<Vec<(String, String)>> {
+    let counted: Vec<_> = advisories
+        .iter()
+        .filter(|(at, fixes)| counts(*at, fixes))
+        .collect();
+    (!counted.is_empty()).then(|| {
+        counted
+            .iter()
+            .flat_map(|(_, fixes)| fixes.iter().cloned())
+            .collect()
+    })
+}
+
+/// The verdict of a Rocky Linux subpackage for a CVE filed under the source
+/// name alone: the fix compares against the source's release. The epoch is left
+/// out of both, as the source's is not known and the subpackage's may differ
+/// from it (ADR-0018, `source_pair`).
+fn source_release_verdict(pkg: &PackageRef, published: &[(String, String)]) -> Option<Verdict> {
+    let (Ecosystem::Rocky(_), Some(source), Some(_)) =
         (pkg.ecosystem, &pkg.source_name, &pkg.source_vr)
     else {
         return None;
     };
-    let mut fixes = osv.fixes_for(cve);
-    let rpm = |text: &str| Version::Rpm(text.parse().unwrap_or_else(|never| match never {}));
+    let mut fixes = published.to_vec();
     let source_fixes = fixes.iter().filter(|(name, _)| name == source).count();
-    fixes.retain(|(_, fix)| !another_world(pkg, &rpm(fix)));
+    // Rocky Linux only, whose streams Red Hat's builds say nothing about.
+    fixes.retain(|(_, fix)| !another_world(pkg, &rpm_version(&restore_epoch(pkg, fix)), None));
     let source_left = fixes.iter().filter(|(name, _)| name == source).count();
-    // Every fix of the source package was built for another stream (ADR-0021).
+    let names_it = fixes.iter().any(|(name, _)| *name == pkg.name);
+    // A fix naming a binary of the source's release wins.
+    if names_it && has_source_release(pkg) {
+        return None;
+    }
+    // Every fix of the source package was built for another stream (ADR-0021):
+    // beside them, a binary of its own version is of that stream too.
     if source_fixes > 0 && source_left == 0 {
         return Some(Verdict::Unverified);
     }
-    if fixes.iter().any(|(name, _)| *name == pkg.name) {
+    if names_it {
         return None;
     }
-    let installed = rpm(vr);
     let mut lowest: Option<(Version, &str)> = None;
     for (_, fix) in fixes.iter().filter(|(name, _)| name == source) {
-        let release = rpm(fix.split_once(':').map_or(fix.as_str(), |(_, rest)| rest));
-        if classify(&installed, &DistroStatus::Fixed(release.clone())) == Verdict::Patched {
+        let (installed, against) = source_pair(pkg, &restore_epoch(pkg, fix));
+        if classify(&installed, &DistroStatus::Fixed(against.clone())) == Verdict::Patched {
             return Some(Verdict::Patched);
         }
         if lowest
             .as_ref()
-            .is_none_or(|(low, _)| release.compare(low) == Some(Ordering::Less))
+            .is_none_or(|(low, _)| against.compare(low) == Some(Ordering::Less))
         {
-            lowest = Some((release, fix));
+            lowest = Some((against, fix));
         }
     }
     lowest.map(|(_, fix)| Verdict::Affected {
-        fixed_in: Some(rpm(fix)),
+        fixed_in: Some(rpm_version(&restore_epoch(pkg, fix))),
     })
+}
+
+/// A fix filed under the source, as it judges an rpm package, when it does.
+///
+/// With no fix naming the package it counts, except for a Rocky Linux
+/// subpackage, which compares it by release (`source_release_verdict`). Beside
+/// one naming the package it counts only where it cannot settle what that one
+/// leaves open, so the lowest build that fixes the package is reported: the
+/// package has its source's release, and either the epochs match, or the
+/// package is below the fix as written. A Rocky Linux subpackage's epoch may be
+/// its own (`mod_ssl`), and then the source's fix is read with it.
+fn beside_source(pkg: &PackageRef, names_it: bool, fix: Version) -> Option<Version> {
+    let rocky = matches!(pkg.ecosystem, Ecosystem::Rocky(_));
+    if !names_it {
+        return (!(rocky && pkg.source_vr.is_some())).then_some(fix);
+    }
+    if !has_source_release(pkg) {
+        return None;
+    }
+    let (Version::Rpm(installed), Version::Rpm(evr)) = (&pkg.version, &fix) else {
+        return None;
+    };
+    if evr.epoch() == installed.epoch() {
+        return Some(fix);
+    }
+    if rocky && !keeps_epochs(pkg, &fix) {
+        let release = evr.release()?;
+        return Some(rpm_version(&format!(
+            "{}:{}-{release}",
+            installed.epoch(),
+            evr.version()
+        )));
+    }
+    (pkg.version.compare(&fix) == Some(Ordering::Less)).then_some(fix)
 }
 
 /// The product line an rpm version is of: the first component of the version
@@ -360,10 +647,15 @@ fn product_line(version: &Version) -> &str {
 }
 
 /// Whether a fix was built for another world than the package's: a module
-/// build cannot judge a package outside a module (ADR-0018), and on a package
-/// of a module stream a fix of another product line belongs to another stream
-/// (ADR-0021). Such a fix neither settles nor shapes the verdict.
-fn another_world(pkg: &PackageRef, fix: &Version) -> bool {
+/// build cannot judge a package outside a module (ADR-0018), a build outside a
+/// module cannot judge a module package, and on a module package a module fix
+/// must be of its stream. Such a fix neither settles nor shapes the verdict.
+///
+/// On RHEL the stream of a module fix is the one Red Hat's build id belongs to,
+/// and a build no data names cannot judge (ADR-0023). Rocky Linux and
+/// `AlmaLinux` have build ids of their own, for which no source is read: there
+/// a fix of another product line belongs to another stream (ADR-0021).
+fn another_world(pkg: &PackageRef, fix: &Version, builds: Option<&ModuleBuilds>) -> bool {
     if !matches!(
         pkg.ecosystem,
         Ecosystem::Rhel(_) | Ecosystem::Rocky(_) | Ecosystem::Alma(_)
@@ -373,78 +665,98 @@ fn another_world(pkg: &PackageRef, fix: &Version) -> bool {
     let Version::Rpm(evr) = fix else {
         return false;
     };
-    if !is_module_build(evr.to_string().as_str()) {
-        return false;
-    }
     let Version::Rpm(installed) = &pkg.version else {
-        return true;
+        return is_module_build(evr.to_string().as_str());
     };
+    if !is_module_build(evr.to_string().as_str()) {
+        return pkg.in_module();
+    }
+    if !pkg.in_module() {
+        return true;
+    }
+    if matches!(pkg.ecosystem, Ecosystem::Rhel(_)) {
+        return !matches!(
+            (&pkg.module_stream, builds),
+            (Some(stream), Some(builds)) if builds.built_for(&evr.to_string(), stream)
+        );
+    }
     // A module stream pins the product's major version, so another major is
     // another stream's build.
-    if !is_module_build(installed.to_string().as_str()) {
-        return true;
-    }
     product_line(&Version::Rpm(installed.clone())) != product_line(&Version::Rpm(evr.clone()))
 }
 
 /// The verdict of one CVE for `pkg`, from the fixes the matched advisories
-/// name for it.
+/// name for it; `None` when they say nothing about it ([`fixes_to_judge`]).
 ///
 /// - No fix named for this package: `querybatch` already matched this version
 ///   against the advisory's ranges, so this is an open issue: affected, with
 ///   nothing to move to.
-/// - Every fix named for it was built for another module stream (ADR-0021):
-///   whether the package is affected is unknown. Red Hat's unfixed entry for
-///   its stream still reports it as affected.
+/// - Every fix named for it was built for another world, such as another module
+///   stream, or for a stream nothing tells (ADR-0021, ADR-0023): whether the
+///   package is affected is unknown. Red Hat's unfixed entry for it still
+///   reports it as affected.
 /// - Otherwise: at or above any published fix of its own world is patched,
 ///   otherwise the lowest one is the fix to move to.
-fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Verdict {
+fn judge(
+    pkg: &PackageRef,
+    osv: &OsvData,
+    builds: Option<&ModuleBuilds>,
+    cve: &str,
+) -> Option<Verdict> {
     let installed = pkg.advisory_version();
     let parse = |fix: &str| match &pkg.version {
-        Version::Rpm(_) => Version::Rpm(fix.parse().unwrap_or_else(|never| match never {})),
+        Version::Rpm(_) => Version::Rpm(
+            restore_epoch(pkg, fix)
+                .parse()
+                .unwrap_or_else(|never| match never {}),
+        ),
         Version::Apk(_) => Version::Apk(fix.parse().unwrap_or_else(|never| match never {})),
         _ => Version::Deb(fix.parse().unwrap_or_else(|never| match never {})),
     };
     // A Rocky Linux subpackage with its own version never compares it with a
     // fix filed under the source: `source_release_verdict` does that.
     let own_version = matches!(pkg.ecosystem, Ecosystem::Rocky(_)) && pkg.source_vr.is_some();
-    let by_source = matches!(pkg.version, Version::Rpm(_)) && !own_version;
-    let named = |name: &str| {
-        name.is_empty()
-            || name == pkg.osv_name()
-            || (by_source && Some(name) == pkg.source_name.as_deref())
-    };
-    let fixes: Vec<Version> = osv
-        .fixes_for(cve)
+    let published = fixes_to_judge(pkg, osv, cve)?;
+    // Once a fix that can judge an rpm names it, the source's counts only where
+    // it compares: its lower epoch (`httpd` beside `mod_ssl`) would read an old
+    // build as patched.
+    let names_it = published
         .iter()
-        .filter(|(name, _)| named(name))
-        .map(|(_, fix)| parse(fix))
+        .any(|(name, fix)| *name == pkg.name && !another_world(pkg, &parse(fix), builds));
+    let fixes: Vec<Version> = published
+        .iter()
+        .filter_map(|(name, fix)| {
+            if name.is_empty() || name == pkg.osv_name() {
+                Some(parse(fix))
+            } else if matches!(pkg.version, Version::Rpm(_))
+                && Some(name) == pkg.source_name.as_ref()
+            {
+                beside_source(pkg, names_it, parse(fix))
+            } else {
+                None
+            }
+        })
         .collect();
-    // A fix of another world cannot judge this package: a module build never
-    // judges a package outside a module (ADR-0018), and on a package of a
-    // module stream a fix of another product line belongs to another stream
-    // (ADR-0021).
     let mut in_world: Vec<&Version> = Vec::new();
     for fix in &fixes {
-        if !another_world(pkg, fix) {
+        if !another_world(pkg, fix, builds) {
             in_world.push(fix);
         }
     }
     let Some(first) = in_world.first() else {
-        // Every fix belonged to another module stream: whether the package is
-        // affected is unknown (ADR-0021).
+        // No fix could judge: whether the package is affected is unknown.
         if fixes.is_empty() && own_version {
             // A Rocky Linux subpackage is judged by its source's release,
             // which may say unverified when every source fix is of another
             // stream.
-            return source_release_verdict(pkg, osv, cve)
-                .unwrap_or(Verdict::Affected { fixed_in: None });
+            return source_release_verdict(pkg, &published)
+                .or(Some(Verdict::Affected { fixed_in: None }));
         }
-        return if fixes.is_empty() {
+        return Some(if fixes.is_empty() {
             Verdict::Affected { fixed_in: None }
         } else {
             Verdict::Unverified
-        };
+        });
     };
     let chosen = match in_world.iter().find(|f| {
         matches!(
@@ -459,8 +771,12 @@ fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Verdict {
             .min_by(|a, b| a.compare(b).unwrap_or(Ordering::Equal))
             .unwrap_or(first),
     };
-    source_release_verdict(pkg, osv, cve)
-        .unwrap_or_else(|| classify(&installed, &DistroStatus::Fixed((*chosen).clone())))
+    source_release_verdict(pkg, &published).or_else(|| {
+        Some(classify(
+            &installed,
+            &DistroStatus::Fixed((*chosen).clone()),
+        ))
+    })
 }
 
 /// Maps the textual severity of an advisory database to a [`Severity`].
@@ -499,7 +815,7 @@ fn osv_language_assessment(
             .map(Version::Semver);
         let mut verdict = Verdict::Affected { fixed_in };
         apply_vex(&mut verdict, vex, &cve);
-        let severity = osv_severity(osv.severity_for(&cve));
+        let severity = osv_severity(osv.severity_for(&cve, &pkg.name));
         if matches!(verdict, Verdict::Affected { .. } | Verdict::Unverified) {
             out.findings.push(Finding::new(cve, severity, verdict));
         } else {
@@ -636,7 +952,12 @@ mod tests {
         // Below and above the other package's fix: affected, nothing to
         // upgrade to, and never settled.
         for version in ["0.6.2-5build1", "2.0.14-1"] {
-            let a = osv_assess(&ubuntu_pkg("zsync", "zsync", version), &osv, &no_vex());
+            let a = osv_assess(
+                &ubuntu_pkg("zsync", "zsync", version),
+                &osv,
+                None,
+                &no_vex(),
+            );
             assert_eq!(a.resolved, [], "{version}");
             assert_eq!(a.findings.len(), 1, "{version}");
             assert_eq!(
@@ -847,7 +1168,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fix_of_another_stream_cannot_judge_a_module_package() {
+    fn on_a_rebuild_another_product_line_is_another_stream() {
         // The installed build is the newest of its stream (nodejs 22.23.4); the
         // only advisories that match its version are of streams 24 and 26.
         let fix = |major: u32| format!("1:{major}.13.0-0.module+el8.10.0+23888+24fa7806");
@@ -856,7 +1177,7 @@ mod tests {
                 "id": "RHSA-2099:0004",
                 "upstream": ["CVE-2099-0004"],
                 "affected": fixes.iter().map(|f| serde_json::json!({
-                    "package": {"name": "nodejs", "ecosystem": "Red Hat:enterprise_linux:8::appstream"},
+                    "package": {"name": "nodejs", "ecosystem": "AlmaLinux:8"},
                     "ranges": [{"type": "ECOSYSTEM", "events": [
                         {"introduced": "0"}, {"fixed": f}
                     ]}]
@@ -864,14 +1185,10 @@ mod tests {
             })
         };
         let osv = |fixes: &[String]| {
-            OsvData::parse_advisory(
-                doc(fixes).to_string().as_bytes(),
-                "Red Hat:enterprise_linux:8::appstream",
-            )
-            .unwrap()
+            OsvData::parse_advisory(doc(fixes).to_string().as_bytes(), "AlmaLinux:8").unwrap()
         };
         let package = |version: &str| PackageRef {
-            ecosystem: Ecosystem::Rhel(8),
+            ecosystem: Ecosystem::Alma(8),
             ..rhel_pkg("nodejs", version)
         };
         let up_to_date = package("1:22.23.4-2.module+el8.10.0+25285+c731a801");
@@ -881,7 +1198,10 @@ mod tests {
             osv_findings(&up_to_date, &other, &no_vex())[0].verdict,
             Verdict::Unverified
         );
-        assert_eq!(osv_assess(&up_to_date, &other, &no_vex()).resolved, []);
+        assert_eq!(
+            osv_assess(&up_to_date, &other, None, &no_vex()).resolved,
+            []
+        );
         // The same stream's fix applies and settles it.
         let same = osv(&[fix(22)]);
         assert_eq!(osv_findings(&up_to_date, &same, &no_vex()), []);
@@ -901,6 +1221,82 @@ mod tests {
     }
 
     #[test]
+    fn on_rhel_a_module_fix_judges_by_the_stream_of_its_build() {
+        // `container-tools:rhel8` and `:4.0` ship `podman` of one product line.
+        let builds = amivuln_sources::redhat_oval::UnpatchedIndex::from_reduced(
+            b"module\t100+aa\tcontainer-tools:rhel8\nmodule\t200+bb\tcontainer-tools:4.0\n",
+        )
+        .unwrap();
+        let builds = builds.module_builds();
+        let version =
+            |upstream: &str, build: &str| format!("3:{upstream}-1.module+el8.10.0+{build}");
+        let osv = |fixes: &[String]| {
+            let doc = serde_json::json!({
+                "id": "RHSA-2099:0007",
+                "upstream": ["CVE-2099-0007"],
+                "affected": fixes.iter().map(|f| serde_json::json!({
+                    "package": {"name": "podman", "ecosystem": "Red Hat:enterprise_linux:8::appstream"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [
+                        {"introduced": "0"}, {"fixed": f}
+                    ]}]
+                })).collect::<Vec<_>>()
+            });
+            OsvData::parse_advisory(
+                doc.to_string().as_bytes(),
+                "Red Hat:enterprise_linux:8::appstream",
+            )
+            .unwrap()
+        };
+        let package = |stream: Option<&str>, installed: &str| PackageRef {
+            ecosystem: Ecosystem::Rhel(8),
+            module_stream: stream.map(str::to_owned),
+            ..rhel_pkg("podman", installed)
+        };
+        let installed = version("4.4.1", "50+cc");
+        let rhel8 = package(Some("container-tools:rhel8"), &installed);
+        let verdict = |pkg: &PackageRef, fixes: &[String]| {
+            let a = osv_assess(pkg, &osv(fixes), builds, &no_vex());
+            a.findings
+                .into_iter()
+                .chain(a.resolved)
+                .next()
+                .unwrap()
+                .verdict
+        };
+        let affected = |fix: &str| Verdict::Affected {
+            fixed_in: Some(Version::Rpm(fix.parse().unwrap_or_else(|n| match n {}))),
+        };
+        let own = version("4.9.4", "100+aa");
+        let other = version("4.0.2", "200+bb");
+        // The other stream's lower fix neither settles nor names the update.
+        assert_eq!(
+            verdict(&rhel8, &[other.clone(), own.clone()]),
+            affected(&own)
+        );
+        assert_eq!(
+            verdict(&rhel8, std::slice::from_ref(&other)),
+            Verdict::Unverified
+        );
+        // The own stream's fix settles, whatever its product line.
+        let older_line = version("3.0.1", "100+aa");
+        assert_eq!(verdict(&rhel8, &[older_line]), Verdict::Patched);
+        // A build the data does not name cannot judge, in either direction.
+        for unmapped in [version("4.0.0", "999+dd"), version("9.0.0", "999+dd")] {
+            assert_eq!(verdict(&rhel8, &[unmapped]), Verdict::Unverified);
+        }
+        // Without the stream or the data nothing tells which fix applies.
+        let unnamed = package(None, &installed);
+        assert_eq!(
+            verdict(&unnamed, std::slice::from_ref(&own)),
+            Verdict::Unverified
+        );
+        assert_eq!(
+            osv_findings(&rhel8, &osv(&[own]), &no_vex())[0].verdict,
+            Verdict::Unverified
+        );
+    }
+
+    #[test]
     fn a_module_only_cve_is_unverified_outside_the_module() {
         // The base stream has no fix and Red Hat states nothing for it: 1.2.4
         // dropped the CVE silently.
@@ -916,7 +1312,7 @@ mod tests {
         });
         let osv = OsvData::parse_advisory(doc.to_string().as_bytes(), "AlmaLinux:8").unwrap();
         let outside = rhel_pkg("perl-Carp", "1.42-396.el8");
-        let assessment = osv_assess(&outside, &osv, &no_vex());
+        let assessment = osv_assess(&outside, &osv, None, &no_vex());
         // The CVE is on the target as unverified, never as clean nor affected.
         assert_eq!(
             assessment
@@ -963,6 +1359,41 @@ mod tests {
                 ))
             }
         );
+    }
+
+    /// Debian rates a CVE per source package: the urgency of the package asked
+    /// about is its severity, whatever the others of the release say
+    /// (the shape of `DEBIAN-CVE-2011-3389`).
+    #[test]
+    fn debian_urgency_is_the_one_of_the_source_package() {
+        let affected = |name: &str, urgency: &str| {
+            serde_json::json!({
+                "package": {"name": name, "ecosystem": "Debian:12"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+                "ecosystem_specific": {"urgency": urgency}
+            })
+        };
+        let doc = serde_json::json!({
+            "id": "DEBIAN-CVE-2011-3389",
+            "upstream": ["CVE-2011-3389"],
+            "affected": [
+                affected("curl", "not yet assigned"),
+                affected("gnutls28", "unimportant"),
+                affected("nss", "medium"),
+            ]
+        });
+        let osv = OsvData::parse_advisory(doc.to_string().as_bytes(), "Debian:12").unwrap();
+        for (binary, source, expected) in [
+            ("libgnutls30", "gnutls28", Severity::Low),
+            ("libnss3", "nss", Severity::Medium),
+            ("libcurl4", "curl", Severity::Unknown),
+        ] {
+            let mut pkg =
+                amivuln_resolve::from_name_version(Ecosystem::Debian(12), binary, "1.0-1").unwrap();
+            amivuln_resolve::set_source(&mut pkg, source, None);
+            let found = osv_findings(&pkg, &osv, &no_vex());
+            assert_eq!(found[0].severity, expected, "{source}");
+        }
     }
 
     /// Debian advisories state versions of the source package, which a binary
@@ -1025,6 +1456,600 @@ mod tests {
             ..rhel_pkg("perl-Sub", "1:2.00-1.el8")
         };
         assert_eq!(osv_findings(&package, &osv, &no_vex()).len(), 1);
+    }
+
+    /// One advisory naming each of `affected` as `(package, fix)`.
+    fn advisory(ecosystem: &str, affected: &[(&str, &str)]) -> OsvData {
+        let doc = serde_json::json!({
+            "id": "RLSA-2099:0006",
+            "upstream": ["CVE-2099-0006"],
+            "affected": affected.iter().map(|(name, fix)| serde_json::json!({
+                "package": {"name": name, "ecosystem": ecosystem},
+                "ranges": [{"type": "ECOSYSTEM", "events": [
+                    {"introduced": "0"}, {"fixed": fix}
+                ]}]
+            })).collect::<Vec<_>>()
+        });
+        OsvData::parse_advisory(doc.to_string().as_bytes(), ecosystem).unwrap()
+    }
+
+    #[test]
+    fn a_rocky_subpackage_epoch_says_nothing_about_its_source() {
+        let package =
+            |purl: &str| amivuln_resolve::from_purl(purl, Some(Ecosystem::Rocky(9))).unwrap();
+        // `perl-doc` has no epoch and `perl` has 4: the fixed build is fixed.
+        let osv = advisory("Rocky Linux:9", &[("perl", "4:5.32.1-484.el9_8")]);
+        let perl_doc = |release: &str| {
+            package(&format!(
+                "pkg:rpm/rocky/perl-doc@5.32.1-{release}?upstream=perl-5.32.1-{release}.src.rpm"
+            ))
+        };
+        assert_eq!(osv_findings(&perl_doc("484.el9_8"), &osv, &no_vex()), []);
+        assert_eq!(osv_findings(&perl_doc("483.el9"), &osv, &no_vex()).len(), 1);
+        // `mod_ssl` has epoch 1 and `httpd` none: an old build is not fixed.
+        let osv = advisory("Rocky Linux:9", &[("httpd", "0:2.4.57-8.el9")]);
+        let mod_ssl = |release: &str| {
+            package(&format!(
+                "pkg:rpm/rocky/mod_ssl@2.4.57-{release}?epoch=1&upstream=httpd-2.4.57-{release}.src.rpm"
+            ))
+        };
+        assert_eq!(osv_findings(&mod_ssl("5.el9"), &osv, &no_vex()).len(), 1);
+        assert_eq!(osv_findings(&mod_ssl("8.el9"), &osv, &no_vex()), []);
+    }
+
+    #[test]
+    fn a_rocky_fix_with_a_cut_epoch_still_judges_the_package() {
+        // `bind` has epoch 32 and Rocky Linux's errata write 2.
+        let osv = advisory(
+            "Rocky Linux:9",
+            &[
+                ("bind", "2:9.16.23-18.el9_4.1"),
+                ("bind-libs", "2:9.16.23-18.el9_4.1"),
+            ],
+        );
+        let package = |ecosystem, name: &str, version: &str| PackageRef {
+            ecosystem,
+            source_name: Some("bind".into()),
+            source_vr: (name != "bind").then(|| version.split_once(':').unwrap().1.to_owned()),
+            ..rhel_pkg(name, version)
+        };
+        for name in ["bind", "bind-libs"] {
+            let old = package(Ecosystem::Rocky(9), name, "32:9.16.23-14.el9_3.4");
+            assert_eq!(
+                osv_findings(&old, &osv, &no_vex())
+                    .iter()
+                    .map(|f| f.verdict.clone())
+                    .collect::<Vec<_>>(),
+                [Verdict::Affected {
+                    fixed_in: Some(Version::Rpm(
+                        "32:9.16.23-18.el9_4.1"
+                            .parse()
+                            .unwrap_or_else(|n| match n {})
+                    ))
+                }],
+                "{name}"
+            );
+            let new = package(Ecosystem::Rocky(9), name, "32:9.16.23-18.el9_4.1");
+            assert_eq!(osv_findings(&new, &osv, &no_vex()), [], "{name}");
+        }
+        // An epoch that is not the last digit is a real, older one.
+        let later = package(Ecosystem::Rocky(9), "bind", "33:9.16.23-14.el9_3.4");
+        assert_eq!(osv_findings(&later, &osv, &no_vex()), []);
+        // Only Rocky Linux's errata cut it.
+        let alma = package(Ecosystem::Alma(9), "bind", "32:9.16.23-14.el9_3.4");
+        let osv = advisory("AlmaLinux:9", &[("bind", "2:9.16.23-18.el9_4.1")]);
+        assert_eq!(osv_findings(&alma, &osv, &no_vex()), []);
+    }
+
+    /// A subpackage's source is asked from epoch 0 on, so advisories the build
+    /// already satisfies come back too. An earlier minor's fix in one of them
+    /// must not settle a CVE another advisory keeps open, as OSV would not
+    /// return it for the source package itself.
+    #[test]
+    fn a_satisfied_advisory_does_not_settle_a_rocky_subpackage() {
+        for name in ["vim", "vim-minimal"] {
+            let advisories = ["2:9.1.083-5.el10_0.1", "2:9.1.083-6.el10_1.1"]
+                .map(|fix| advisory("Rocky Linux:10", &[(name, fix), ("vim", fix)]));
+            let osv = OsvData::from_entries(advisories.iter().flat_map(OsvData::entries).collect());
+            let package = |release: &str| PackageRef {
+                ecosystem: Ecosystem::Rocky(10),
+                source_name: Some("vim".into()),
+                source_vr: Some(format!("9.1.083-{release}")),
+                ..rhel_pkg("vim-minimal", &format!("2:9.1.083-{release}"))
+            };
+            let found = osv_findings(&package("5.el10_0.1"), &osv, &no_vex());
+            assert_eq!(
+                found.iter().map(|f| f.verdict.clone()).collect::<Vec<_>>(),
+                [Verdict::Affected {
+                    fixed_in: Some(Version::Rpm(
+                        "2:9.1.083-6.el10_1.1"
+                            .parse()
+                            .unwrap_or_else(|n| match n {})
+                    ))
+                }],
+                "{name}"
+            );
+            assert_eq!(
+                osv_findings(&package("6.el10_1.1"), &osv, &no_vex()),
+                [],
+                "{name}"
+            );
+        }
+    }
+
+    /// One advisory per list of `(package, fix)`, for the same CVE.
+    fn advisories(ecosystem: &str, each: &[&[(&str, &str)]]) -> OsvData {
+        OsvData::from_entries(
+            each.iter()
+                .flat_map(|affected| advisory(ecosystem, affected).entries())
+                .collect(),
+        )
+    }
+
+    fn fixed_in(findings: &[Finding]) -> Vec<Version> {
+        findings
+            .iter()
+            .filter_map(|f| match &f.verdict {
+                Verdict::Affected { fixed_in } => fixed_in.clone(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_lowest_fix_is_reported_when_the_sources_is_comparable() {
+        // `RLSA-2026:55439` files the earlier build under `curl`, and
+        // `RLSA-2026:100686` names the binaries: both fix `curl-minimal`.
+        for (ecosystem, name) in [
+            (Ecosystem::Rocky(9), "Rocky Linux:9"),
+            (Ecosystem::Alma(9), "AlmaLinux:9"),
+        ] {
+            let osv = advisories(
+                name,
+                &[
+                    &[("curl", "0:7.76.1-40.el9_8.5")],
+                    &[("curl-minimal", "0:7.76.1-44.el9_9.1")],
+                ],
+            );
+            let package = PackageRef {
+                ecosystem,
+                source_name: Some("curl".into()),
+                source_vr: matches!(ecosystem, Ecosystem::Rocky(_))
+                    .then(|| "7.76.1-26.el9_3.2".to_owned()),
+                ..rhel_pkg("curl-minimal", "7.76.1-26.el9_3.2")
+            };
+            assert_eq!(
+                fixed_in(&osv_findings(&package, &osv, &no_vex())),
+                [rpm_version("0:7.76.1-40.el9_8.5")],
+                "{ecosystem:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rocky_source_fix_is_the_lowest_by_release_whatever_its_epoch() {
+        // `mod_ssl` has epoch 1 and `httpd` none: the earlier `httpd` build
+        // fixes it, and is reported with the package's own epoch.
+        let osv = advisories(
+            "Rocky Linux:9",
+            &[
+                &[("httpd", "0:2.4.57-8.el9")],
+                &[("mod_ssl", "1:2.4.57-11.el9_4")],
+            ],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(9),
+            source_name: Some("httpd".into()),
+            source_vr: Some("2.4.57-5.el9".into()),
+            ..rhel_pkg("mod_ssl", "1:2.4.57-5.el9")
+        };
+        assert_eq!(
+            fixed_in(&osv_findings(&package, &osv, &no_vex())),
+            [rpm_version("1:2.4.57-8.el9")]
+        );
+    }
+
+    /// The Rocky Linux main package: with whole epochs the extra question for
+    /// the cut one returns every advisory, satisfied ones too.
+    #[test]
+    fn a_satisfied_advisory_does_not_settle_a_two_digit_epoch_package() {
+        let osv = advisories(
+            "Rocky Linux:9",
+            &[
+                &[("bind", "32:9.16.23-18.el9_4.1")],
+                &[("bind", "32:9.16.23-20.el9_5")],
+            ],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(9),
+            source_name: Some("bind".into()),
+            ..rhel_pkg("bind", "32:9.16.23-18.el9_4.1")
+        };
+        assert_eq!(
+            fixed_in(&osv_findings(&package, &osv, &no_vex())),
+            [rpm_version("32:9.16.23-20.el9_5")]
+        );
+    }
+
+    #[test]
+    fn another_streams_older_fix_says_nothing_about_a_rocky_subpackage() {
+        // `nodejs-devel` of stream 26: only the question for its source returns
+        // the fix of stream 24, which the installed version is past.
+        let osv = advisory(
+            "Rocky Linux:8",
+            &[("nodejs", "1:24.18.0-1.module+el8.10.0+40252+a58646bc")],
+        );
+        let version = "26.12.1-1.module+el8.10.0+40468+7c6d81a0";
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("nodejs".into()),
+            source_vr: Some(version.into()),
+            ..rhel_pkg("nodejs-devel", &format!("1:{version}"))
+        };
+        let assessed = osv_assess(&package, &osv, None, &no_vex());
+        assert_eq!(assessed.findings, []);
+        assert_eq!(assessed.resolved, []);
+    }
+
+    #[test]
+    fn another_modules_fix_of_another_epoch_does_not_apply() {
+        // `numpy` of the python38 module (no epoch, 1.17) says nothing about
+        // the python27 one (epoch 1, 1.14); OSV compares the epochs when asked
+        // for the installed version.
+        let osv = advisory(
+            "Rocky Linux:8",
+            &[("numpy", "0:1.17.3-7.module+el8.9.0+1418+f0d66789")],
+        );
+        let version = "1.14.2-16.module+el8.10.0+40170+5f5fdfeb";
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("numpy".into()),
+            source_vr: Some(version.into()),
+            ..rhel_pkg("python2-numpy", &format!("1:{version}"))
+        };
+        let assessed = osv_assess(&package, &osv, None, &no_vex());
+        assert_eq!(assessed.findings, []);
+        assert_eq!(assessed.resolved, []);
+        // The module `mod_ssl` still takes its source's fix: the same line,
+        // under the source's epoch.
+        let osv = advisory(
+            "Rocky Linux:8",
+            &[("httpd", "0:2.4.37-65.module+el8.10.0+40500+aaaaaaaa.14")],
+        );
+        let version = "2.4.37-65.module+el8.10.0+40402+af9563a3.13";
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("httpd".into()),
+            source_vr: Some(version.into()),
+            ..rhel_pkg("mod_ssl", &format!("1:{version}"))
+        };
+        assert_eq!(osv_findings(&package, &osv, &no_vex()).len(), 1);
+    }
+
+    #[test]
+    fn an_advisory_that_lists_several_builds_still_settles_what_holds_one() {
+        // `RLSA-2026:41948` lists one build per platform. Its older one settles
+        // the CVE, whatever a later stream's advisory says.
+        let osv = advisories(
+            "Rocky Linux:8",
+            &[
+                &[
+                    ("commons", "0:1.4-4.module+el8.3.0+74+aaaaaaaa"),
+                    ("commons", "0:1.4-4.module+el8.10.0+2003+bbbbbbbb"),
+                ],
+                &[("commons", "0:1.5.0-5.module+el8.10.0+1811+cccccccc")],
+            ],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("commons".into()),
+            ..rhel_pkg("commons", "1.4-4.module+el8.6.0+843+dddddddd")
+        };
+        assert_eq!(osv_findings(&package, &osv, &no_vex()), []);
+    }
+
+    #[test]
+    fn another_streams_binary_fix_does_not_apply_to_a_subpackage_of_its_own_version() {
+        // `rubygem-bundler` of ruby 3.0 beside the advisory of ruby 3.3: the
+        // source's fix is another stream's, so whether it is affected is
+        // unknown, whatever the binary's version says (ADR-0021).
+        let osv = advisory(
+            "Rocky Linux:8",
+            &[
+                ("ruby", "0:3.3.14-10.module+el8.10.0+40503+bee6a2ad"),
+                (
+                    "rubygem-bundler",
+                    "0:2.5.22-10.module+el8.10.0+40503+bee6a2ad",
+                ),
+            ],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("ruby".into()),
+            source_vr: Some("3.0.7-139.module+el8.9.0+1537+0b2034bd".into()),
+            ..rhel_pkg("rubygem-bundler", "2.2.24-139.module+el8.9.0+1537+0b2034bd")
+        };
+        assert_eq!(
+            osv_findings(&package, &osv, &no_vex())[0].verdict,
+            Verdict::Unverified
+        );
+    }
+
+    #[test]
+    fn a_satisfied_advisory_the_version_returns_leaves_nothing_unknown() {
+        // `v8-devel` has a version of its own, so its source is asked from
+        // epoch 0: the source's release holds the fix that can judge it, and
+        // the one that cannot says nothing.
+        let osv = advisories(
+            "Rocky Linux:8",
+            &[
+                &[("nodejs", "1:12.21.0-1.module+el8.10.0+1+aaaaaaaa")],
+                &[("nodejs", "1:14.16.0-1.module+el8.10.0+2+bbbbbbbb")],
+            ],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("nodejs".into()),
+            source_vr: Some("22.2.0-1.module+el8.10.0+3+cccccccc".into()),
+            ..rhel_pkg(
+                "v8-devel",
+                "3:12.4.254-1.22.2.0.1.module+el8.10.0+3+cccccccc",
+            )
+        };
+        let assessed = osv_assess(&package, &osv, None, &no_vex());
+        assert_eq!(assessed.findings, []);
+        assert_eq!(assessed.resolved, []);
+    }
+
+    #[test]
+    fn two_epochs_of_one_source_are_compared_as_written() {
+        // `skopeo` raised its epoch from 2 to 3 and restarted its release:
+        // only a package or a source without an epoch can differ from its
+        // subpackage's.
+        let osv = advisory("Rocky Linux:9", &[("skopeo", "2:1.22.2-8.el9_8")]);
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(9),
+            source_name: Some("skopeo".into()),
+            source_vr: Some("1.22.2-6.el9_9".into()),
+            ..rhel_pkg("skopeo-tests", "3:1.22.2-6.el9_9")
+        };
+        assert_eq!(osv_findings(&package, &osv, &no_vex()), []);
+    }
+
+    #[test]
+    fn a_lower_source_fix_of_a_higher_epoch_is_still_reported() {
+        // Nothing the package is below can settle it, so the lowest stays.
+        for ecosystem in [Ecosystem::Rocky(9), Ecosystem::Alma(9)] {
+            let name = match ecosystem {
+                Ecosystem::Alma(_) => "AlmaLinux:9",
+                _ => "Rocky Linux:9",
+            };
+            let osv = advisories(
+                name,
+                &[
+                    &[("nginx", "2:1.20.1-24.el9_7.2")],
+                    &[("nginx-core", "2:1.20.1-32.el9_9.1")],
+                ],
+            );
+            let version = "1.24.0-9.el9";
+            let package = PackageRef {
+                ecosystem,
+                source_name: Some("nginx".into()),
+                source_vr: matches!(ecosystem, Ecosystem::Rocky(_)).then(|| version.to_owned()),
+                ..rhel_pkg("nginx-core", &format!("1:{version}"))
+            };
+            assert_eq!(
+                fixed_in(&osv_findings(&package, &osv, &no_vex())),
+                [rpm_version("2:1.20.1-24.el9_7.2")],
+                "{ecosystem:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_binary_fix_of_the_stream_stands_beside_another_streams_advisory() {
+        // `rubygem-psych` of ruby 2.5: its own stream's advisory names a build
+        // above it, though the major of `psych` is not ruby's.
+        let osv = advisories(
+            "Rocky Linux:8",
+            &[
+                &[
+                    ("ruby", "0:2.5.9-119.module+el8.10.0+40506+31b62bb5"),
+                    (
+                        "rubygem-psych",
+                        "0:3.0.2-119.module+el8.10.0+40506+31b62bb5",
+                    ),
+                ],
+                &[
+                    ("ruby", "0:3.3.14-10.module+el8.10.0+40503+bee6a2ad"),
+                    ("rubygem-psych", "0:5.1.2-10.module+el8.10.0+40503+bee6a2ad"),
+                ],
+            ],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("ruby".into()),
+            source_vr: Some("2.5.9-111.module+el8.9.0+1536+5f79634e".into()),
+            ..rhel_pkg("rubygem-psych", "3.0.2-111.module+el8.9.0+1536+5f79634e")
+        };
+        assert_eq!(
+            fixed_in(&osv_findings(&package, &osv, &no_vex())),
+            [rpm_version("0:3.0.2-119.module+el8.10.0+40506+31b62bb5")]
+        );
+    }
+
+    #[test]
+    fn a_binary_fix_that_cannot_judge_does_not_set_the_sources_aside() {
+        // `rubygem-psych` of ruby 3.0 on AlmaLinux: the only fix naming it is
+        // of another stream, and the source's still judges, as in 1.3.1.
+        let osv = advisory(
+            "AlmaLinux:8",
+            &[
+                ("ruby", "0:3.3.8-10.module_el8.10.0+4000+aaaaaaaa"),
+                ("rubygem-psych", "0:5.1.2-10.module_el8.10.0+4000+aaaaaaaa"),
+            ],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Alma(8),
+            source_name: Some("ruby".into()),
+            source_vr: Some("3.0.4-143.module_el8.10.0+3852+ce828b19".into()),
+            ..rhel_pkg("rubygem-psych", "3.3.2-143.module_el8.10.0+3852+ce828b19")
+        };
+        assert_eq!(
+            fixed_in(&osv_findings(&package, &osv, &no_vex())),
+            [rpm_version("0:3.3.8-10.module_el8.10.0+4000+aaaaaaaa")]
+        );
+    }
+
+    #[test]
+    fn what_osv_returns_for_the_package_itself_always_counts() {
+        // `perl` is its own source and is asked about its own version: nothing
+        // OSV returned for it is dropped, even a module's fix below it.
+        let osv = advisory(
+            "Rocky Linux:8",
+            &[("perl", "4:5.32.1-473.module+el8.10.0+1616+0d20cc68")],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("perl".into()),
+            ..rhel_pkg("perl", "4:5.40.0-1.el8")
+        };
+        assert_eq!(
+            osv_findings(&package, &osv, &no_vex())[0].verdict,
+            Verdict::Unverified
+        );
+    }
+
+    #[test]
+    fn another_module_version_of_another_epoch_is_another_line() {
+        // `sisu` 0.3.4 without an epoch is another stream's build than the
+        // 0.3.3 of epoch 1, which holds its own advisory's fix.
+        let osv = advisories(
+            "Rocky Linux:8",
+            &[
+                &[("sisu", "0:0.3.4-2.module+el8.6.0+844+4401f2ed")],
+                &[("sisu", "1:0.3.3-6.module+el8.6.0+843+5a13dac3")],
+            ],
+        );
+        let version = "0.3.3-6.module+el8.6.0+843+5a13dac3";
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("sisu".into()),
+            source_vr: Some(version.into()),
+            ..rhel_pkg("sisu-inject", &format!("1:{version}"))
+        };
+        assert_eq!(osv_findings(&package, &osv, &no_vex()), []);
+    }
+
+    #[test]
+    fn a_source_fix_of_another_module_line_keeps_its_epoch() {
+        let subpackage = |name: &str, source: &str, epoch: &str, version: &str| PackageRef {
+            ecosystem: Ecosystem::Rocky(9),
+            source_name: Some(source.into()),
+            source_vr: Some(version.into()),
+            ..rhel_pkg(name, &format!("{epoch}:{version}"))
+        };
+        // One nginx module has epoch 1 and the other 2: the second's fix is
+        // above the first, however the versions compare.
+        let osv = advisory(
+            "Rocky Linux:9",
+            &[("nginx", "2:1.20.1-22.module+el9.6.0+1+aaaaaaaa")],
+        );
+        let module = subpackage(
+            "nginx-core",
+            "nginx",
+            "1",
+            "1.22.1-8.module+el9.7.0+40008+ca1c123e.1",
+        );
+        assert_eq!(
+            fixed_in(&osv_findings(&module, &osv, &no_vex())),
+            [rpm_version("2:1.20.1-22.module+el9.6.0+1+aaaaaaaa")]
+        );
+        // The same beside a later fix naming the binary: the lower one stands.
+        let osv = advisories(
+            "Rocky Linux:9",
+            &[
+                &[("nginx", "2:1.20.1-22.module+el9.6.0+1+aaaaaaaa")],
+                &[("nginx-core", "2:1.20.1-24.module+el9.6.0+1+aaaaaaaa")],
+            ],
+        );
+        assert_eq!(
+            fixed_in(&osv_findings(&module, &osv, &no_vex())),
+            [rpm_version("2:1.20.1-22.module+el9.6.0+1+aaaaaaaa")]
+        );
+        // `buildah-tests` of an old stream, without the epoch of the new one.
+        let osv = advisory(
+            "Rocky Linux:8",
+            &[("buildah", "2:1.33.11-1.module+el8.10.0+1896+b18fa106")],
+        );
+        let old = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            ..subpackage(
+                "buildah-tests",
+                "buildah",
+                "0",
+                "1.11.6-10.module+el8.5.0+770+e2f49861",
+            )
+        };
+        assert_eq!(osv_findings(&old, &osv, &no_vex())[0].verdict, {
+            Verdict::Affected {
+                fixed_in: Some(rpm_version("2:1.33.11-1.module+el8.10.0+1896+b18fa106")),
+            }
+        });
+    }
+
+    #[test]
+    fn a_fix_naming_a_subpackage_wins_over_the_source_names() {
+        // RHEL and AlmaLinux advisories list `httpd` beside `mod_ssl`, whose
+        // epoch is higher: the lower fix says nothing about it.
+        for (ecosystem, name) in [
+            (Ecosystem::Rhel(9), "Red Hat:enterprise_linux:9::appstream"),
+            (Ecosystem::Alma(9), "AlmaLinux:9"),
+            (Ecosystem::Rocky(9), "Rocky Linux:9"),
+        ] {
+            let osv = advisory(
+                name,
+                &[("httpd", "0:2.4.57-8.el9"), ("mod_ssl", "1:2.4.57-8.el9")],
+            );
+            let mod_ssl = |version: &str| PackageRef {
+                ecosystem,
+                source_name: Some("httpd".into()),
+                ..rhel_pkg("mod_ssl", version)
+            };
+            let found = osv_findings(&mod_ssl("1:2.4.57-5.el9"), &osv, &no_vex());
+            assert_eq!(
+                found.iter().map(|f| f.verdict.clone()).collect::<Vec<_>>(),
+                [Verdict::Affected {
+                    fixed_in: Some(Version::Rpm(
+                        "1:2.4.57-8.el9".parse().unwrap_or_else(|n| match n {})
+                    ))
+                }],
+                "{ecosystem:?}"
+            );
+            assert_eq!(
+                osv_findings(&mod_ssl("1:2.4.57-8.el9"), &osv, &no_vex()),
+                [],
+                "{ecosystem:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_binarys_own_fix_is_not_overruled_by_a_module_fix_of_its_source() {
+        let osv = advisory(
+            "Rocky Linux:8",
+            &[
+                ("perl-libs", "4:5.26.3-423.el8"),
+                ("perl", "4:5.32.1-473.module+el8.10.0+1616+0d20cc68"),
+            ],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("perl".into()),
+            source_vr: Some("5.26.3-423.el8".into()),
+            ..rhel_pkg("perl-libs", "4:5.26.3-423.el8")
+        };
+        assert_eq!(osv_findings(&package, &osv, &no_vex()), []);
     }
 
     #[test]
@@ -1100,9 +2125,64 @@ mod tests {
             };
             let outside = osv_findings(&package("1.42-396.el8"), &osv, &no_vex());
             assert_eq!(outside[0].verdict, Verdict::Unverified, "{ecosystem:?}");
-            let older = format!("1.42-1{}", fix.split_once("-439").unwrap().1);
-            let inside = osv_findings(&package(&older), &osv, &no_vex());
-            assert_eq!(inside.len(), 1, "{ecosystem:?} {older}");
+            // A RHEL module fix needs its stream, tested apart.
+            if ecosystem == Ecosystem::Alma(8) {
+                let older = format!("1.42-1{}", fix.split_once("-439").unwrap().1);
+                let inside = osv_findings(&package(&older), &osv, &no_vex());
+                assert!(
+                    matches!(inside[0].verdict, Verdict::Affected { .. }),
+                    "{older}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fix_outside_a_module_cannot_judge_a_module_package() {
+        // AlmaLinux 9 `nginx:1.22` was reported affected by the fix of the
+        // base `nginx` 1.20, whose epoch is higher.
+        for (ecosystem, osv_name) in [
+            (Ecosystem::Rhel(9), "Red Hat:enterprise_linux:9::appstream"),
+            (Ecosystem::Rocky(9), "Rocky Linux:9"),
+            (Ecosystem::Alma(9), "AlmaLinux:9"),
+        ] {
+            let doc = serde_json::json!({
+                "id": "RHSA-2099:0006",
+                "upstream": ["CVE-2099-0006"],
+                "affected": [{
+                    "package": {"name": "nginx", "ecosystem": osv_name},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [
+                        {"introduced": "0"}, {"fixed": "2:1.20.1-22.el9_6.2"}
+                    ]}]
+                }]
+            });
+            let osv = OsvData::parse_advisory(doc.to_string().as_bytes(), osv_name).unwrap();
+            let package = |version: &str, stream: Option<&str>| PackageRef {
+                ecosystem,
+                module_stream: stream.map(str::to_owned),
+                ..rhel_pkg("nginx", version)
+            };
+            // Below the base fix it read as affected, above it as patched. A
+            // package is in a module by its stream or by its release.
+            for module in [
+                package("1:1.22.1-5.module+el9.3.0+1+aaaaaaaa", None),
+                package("2:1.22.1-5.module_el9.3.0+1+aaaaaaaa", Some("nginx:1.22")),
+                package("1:1.22.1-5.el9", Some("nginx:1.22")),
+            ] {
+                let a = osv_assess(&module, &osv, None, &no_vex());
+                assert_eq!(a.resolved, [], "{ecosystem:?} {}", module.version);
+                assert_eq!(
+                    a.findings[0].verdict,
+                    Verdict::Unverified,
+                    "{ecosystem:?} {}",
+                    module.version
+                );
+            }
+            let base = package("2:1.20.1-20.el9", None);
+            assert!(matches!(
+                osv_findings(&base, &osv, &no_vex())[0].verdict,
+                Verdict::Affected { .. }
+            ));
         }
     }
 
@@ -1118,6 +2198,7 @@ mod tests {
                 .map(|(n, f)| ((*n).to_owned(), (*f).to_owned()))
                 .collect(),
             severity: Some("IMPORTANT".into()),
+            package_severity: Vec::new(),
         };
         OsvData::from_entries(vec![
             entry(
@@ -1160,6 +2241,7 @@ mod tests {
             fixed: None,
             fixes: Vec::new(),
             severity: None,
+            package_severity: Vec::new(),
         }]);
         let found = osv_findings(&rhel_pkg("glibc", "2.36-9"), &osv, &[]);
         assert_eq!(found.len(), 1);

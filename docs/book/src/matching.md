@@ -36,8 +36,16 @@ verdict.
   vulnerable, a rebuild of it too, and a newer one *unverified*.
 - **Debian, Ubuntu, Alpine, openSUSE, Red Hat, Rocky, `AlmaLinux`, Go modules and Rust
   crates.** OSV serialises advisories per ecosystem; the fixed versions that
-  name the package decide. When several advisories fix one CVE (Red Hat
-  issues one per minor stream), installed at or above any of them is patched.
+  name the package decide. On RPM a fix that names the package wins over one
+  filed under its source where the two do not compare (another epoch or
+  version); otherwise the lower one is reported. When several advisories fix
+  one CVE (Red Hat issues one per minor stream), installed at or above any of
+  them is patched. On Rocky Linux, whose questions return advisories the build
+  already satisfies, only those still open count while there is one (ADR-0018).
+  On RHEL, Rocky Linux and `AlmaLinux`, a fix of a module and a package outside
+  one do not judge each other, and on a module package a module fix applies
+  only to its own stream: on RHEL by its build id (ADR-0023), on the rebuilds
+  by the product major version (ADR-0021).
   A record OSV matched to the installed version but that lists no fix at all
   is an open issue: affected, with no version to move to (Debian and Ubuntu
   have such records; Alpine and Red Hat only list advisories that shipped a
