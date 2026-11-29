@@ -13,7 +13,7 @@ use amivuln_core::{
     Condition, Ecosystem, ExitCode, FailOn, Finding, HostMeta, PackageRef, Policy, RunReport,
     SourceReport, Unresolved, exit_code, is_complete,
 };
-use amivuln_report::{Format, RenderOptions, render};
+use amivuln_report::{Format, RenderOptions, render, sanitize_terminal};
 use amivuln_resolve::parse_os_release;
 use clap::{CommandFactory, FromArgMatches};
 
@@ -102,8 +102,25 @@ pub(crate) struct Settings {
     pub(crate) baseline: Option<amivuln_core::Baseline>,
 }
 
+/// Text that may quote input, made safe for a terminal. Further lines (a TOML
+/// error shows the line it stopped at) are indented, so what is quoted cannot
+/// pass for a line of the program's own.
+pub(crate) fn printable(text: &str) -> String {
+    text.trim_end_matches('\n')
+        .split('\n')
+        .map(sanitize_terminal)
+        .collect::<Vec<_>>()
+        .join("\n  ")
+}
+
+/// Writes a message to the diagnostic stream. Every message goes through here:
+/// paths, packages, files and servers put their own text into them.
+pub(crate) fn say(stderr: &mut dyn Write, message: &str) {
+    let _ = writeln!(stderr, "{}", printable(message));
+}
+
 pub(crate) fn usage(stderr: &mut dyn Write, msg: &str) -> ExitCode {
-    let _ = writeln!(stderr, "{}", tr_args("error.line", &[("message", &msg)]));
+    say(stderr, &tr_args("error.line", &[("message", &msg)]));
     ExitCode::Usage
 }
 
@@ -303,21 +320,15 @@ pub(crate) fn cpu_arch() -> &'static str {
 
 /// Runs the program and returns the process exit code.
 pub fn run(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
-    let mut command = crate::help::localize(Cli::command());
-    let parsed = command
-        .try_get_matches_from_mut(crate::cli::normalize_args(args))
-        .and_then(|m| Cli::from_arg_matches(&m));
-    let cli = match parsed {
+    let cli = match parse(args) {
         Ok(c) => c,
         Err(e) => {
             // clap prints help and version to stdout and errors to stderr.
-            let code = e.exit_code();
-            let text = e.render().to_string();
-            if code == 0 {
-                let _ = stdout.write_all(text.as_bytes());
+            if e.exit_code() == 0 {
+                let _ = stdout.write_all(e.render().to_string().as_bytes());
                 return ExitCode::Success;
             }
-            let _ = stderr.write_all(text.as_bytes());
+            let _ = stderr.write_all(usage_error(args, &e).as_bytes());
             return ExitCode::Usage;
         }
     };
@@ -330,17 +341,39 @@ pub fn run(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn 
     if !buf.is_empty()
         && let Err(e) = write_atomic(&target, &buf)
     {
-        let _ = writeln!(
+        say(
             stderr,
-            "{}",
-            tr_args(
+            &tr_args(
                 "error.write_file",
-                &[("path", &target.display()), ("error", &e)]
-            )
+                &[("path", &target.display()), ("error", &e)],
+            ),
         );
         return ExitCode::Internal;
     }
     code
+}
+
+fn parse(args: &[String]) -> Result<Cli, clap::Error> {
+    crate::help::localize(Cli::command())
+        .try_get_matches_from_mut(crate::cli::normalize_args(args))
+        .and_then(|m| Cli::from_arg_matches(&m))
+}
+
+/// The text of a rejected command line, which quotes its arguments. It is the
+/// error for the sanitized arguments, so that an argument cannot add lines to
+/// it; the lines are cleaned in any case.
+fn usage_error(args: &[String], error: &clap::Error) -> String {
+    let safe: Vec<String> = args.iter().map(|a| sanitize_terminal(a)).collect();
+    let text = match parse(&safe) {
+        Err(again) if again.exit_code() != 0 => again.render().to_string(),
+        _ => error.render().to_string(),
+    };
+    text.split_inclusive('\n')
+        .map(|line| match line.strip_suffix('\n') {
+            Some(line) => format!("{}\n", sanitize_terminal(line)),
+            None => sanitize_terminal(line),
+        })
+        .collect()
 }
 
 /// Writes through a temporary file in the same directory and renames it, so a
@@ -435,7 +468,7 @@ fn config_cmd(
         }
         return match std::fs::write(&target, config::TEMPLATE) {
             Ok(()) => {
-                let _ = writeln!(out, "wrote {}", target.display());
+                let _ = writeln!(out, "{}", printable(&format!("wrote {}", target.display())));
                 ExitCode::Success
             }
             Err(e) => usage(err, &format!("{}: {e}", target.display())),
@@ -450,10 +483,14 @@ fn config_cmd(
         |p| p.display().to_string(),
     );
     if matches!(action, ConfigAction::Validate) {
-        let _ = writeln!(out, "configuration is valid ({source})");
+        let _ = writeln!(
+            out,
+            "configuration is valid ({})",
+            sanitize_terminal(&source)
+        );
         return ExitCode::Success;
     }
-    let _ = writeln!(out, "# source: {source}");
+    let _ = writeln!(out, "# source: {}", sanitize_terminal(&source));
     let shown = s.config.redacted();
     if shown != s.config {
         let _ = writeln!(
@@ -463,7 +500,11 @@ fn config_cmd(
     }
     match shown.to_toml() {
         Ok(t) => {
-            let _ = out.write_all(t.as_bytes());
+            // A configuration found in the working directory is not the user's
+            // own text.
+            for line in t.lines() {
+                let _ = writeln!(out, "{}", sanitize_terminal(line));
+            }
             ExitCode::Success
         }
         Err(e) => usage(err, &e.0),
@@ -585,21 +626,19 @@ fn db_cmd(
 }
 
 fn print_manifest(out: &mut dyn Write, manifest: &amivuln_cache::offline::Manifest, path: &Path) {
-    let _ = writeln!(
-        out,
-        "{}",
-        tr_args(
-            "info.manifest",
-            &[
-                ("path", &path.display()),
-                ("created", &manifest.created_at),
-                ("tool", &manifest.tool_version),
-                ("entries", &manifest.entries),
-                ("bytes", &manifest.bytes),
-                ("sha256", &manifest.db_sha256),
-            ],
-        )
+    // Whoever built the archive wrote the manifest.
+    let text = tr_args(
+        "info.manifest",
+        &[
+            ("path", &sanitize_terminal(&path.display().to_string())),
+            ("created", &sanitize_terminal(&manifest.created_at)),
+            ("tool", &sanitize_terminal(&manifest.tool_version)),
+            ("entries", &manifest.entries),
+            ("bytes", &manifest.bytes),
+            ("sha256", &sanitize_terminal(&manifest.db_sha256)),
+        ],
     );
+    let _ = writeln!(out, "{text}");
 }
 
 /// `given`, a path from the command line, as it may be shown: someone may put a
@@ -620,7 +659,7 @@ fn data_or_usage_error(
 ) -> ExitCode {
     let given = archive.display().to_string();
     let message = e.to_string().replace(&given, &shown_path(&given));
-    let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &message)]));
+    say(err, &tr_args("error.line", &[("message", &message)]));
     match e {
         // A missing input is a usage error; corrupted content is data error.
         amivuln_cache::offline::OfflineError::NotFound(_) => ExitCode::Usage,
@@ -639,10 +678,9 @@ fn fetch_archive(
     if !source.starts_with("https://") {
         let path = PathBuf::from(source);
         if !path.is_file() {
-            let _ = writeln!(
+            say(
                 err,
-                "{}",
-                tr_args("error.not_exist", &[("path", &shown_path(source))])
+                &tr_args("error.not_exist", &[("path", &shown_path(source))]),
             );
             return Err(ExitCode::Usage);
         }
@@ -653,7 +691,7 @@ fn fetch_archive(
         ..HttpConfig::default()
     })
     .map_err(|e| {
-        let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &e)]));
+        say(err, &tr_args("error.line", &[("message", &e)]));
         ExitCode::Usage
     })?;
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -661,7 +699,7 @@ fn fetch_archive(
         .enable_io()
         .build()
         .map_err(|e| {
-            let _ = writeln!(err, "{}", tr_args("error.runtime", &[("error", &e)]));
+            say(err, &tr_args("error.runtime", &[("error", &e)]));
             ExitCode::Internal
         })?;
     let staged = env
@@ -685,7 +723,7 @@ fn fetch_archive(
         Ok(_) => Ok((staged, true)),
         Err(msg) => {
             let _ = std::fs::remove_file(&staged);
-            let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &msg)]));
+            say(err, &tr_args("error.line", &[("message", &msg)]));
             Err(ExitCode::Internal)
         }
     }
@@ -714,21 +752,18 @@ fn cache_cmd(
     };
     let result = match action {
         CacheAction::Info => cache.info().map(|i| {
-            let _ = writeln!(
-                out,
-                "{}",
-                tr_args(
-                    "info.cache",
-                    &[
-                        ("path", &path.display()),
-                        ("entries", &i.entries),
-                        ("bytes", &i.bytes),
-                    ],
-                )
+            let text = tr_args(
+                "info.cache",
+                &[
+                    ("path", &path.display()),
+                    ("entries", &i.entries),
+                    ("bytes", &i.bytes),
+                ],
             );
+            let _ = writeln!(out, "{}", printable(&text));
         }),
         CacheAction::Clear => cache.clear().map(|()| {
-            let _ = writeln!(out, "cleared {}", path.display());
+            let _ = writeln!(out, "{}", printable(&format!("cleared {}", path.display())));
         }),
     };
     match result {
@@ -881,7 +916,7 @@ pub(crate) fn check_with(
         // goes on to its verdict: a reader that stops early must not turn a
         // violating run into a passing one.
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            let _ = writeln!(err, "{}", tr_args("error.write_report", &[("error", &e)]));
+            say(err, &tr_args("error.write_report", &[("error", &e)]));
             return ExitCode::Internal;
         }
     }
@@ -897,7 +932,7 @@ pub(crate) fn check_with(
 pub(crate) fn warn_unjudged(cli: &Cli, s: &Settings, findings: &[Finding], err: &mut dyn Write) {
     let n = s.policy.unjudged(findings);
     if n > 0 && !cli.global.quiet {
-        let _ = writeln!(err, "{}", tr_args("warning.unjudged", &[("n", &n)]));
+        say(err, &tr_args("warning.unjudged", &[("n", &n)]));
     }
 }
 

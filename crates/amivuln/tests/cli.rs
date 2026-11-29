@@ -4394,3 +4394,277 @@ async fn a_purl_of_another_release_is_never_judged_as_this_one() {
         assert_eq!(v["unresolved"][0]["input"], "distro=fedora-rawhide", "{v}");
     }
 }
+
+/// What a hostile value carries to a terminal: an OSC and a CSI sequence (the
+/// latter as one C1 character), and a carriage return to rewrite the line.
+const HOSTILE: &str = "\u{1b}]0;owned\u{7}\u{9b}2J\rfake";
+
+/// Fails when either stream holds a character a terminal would act on.
+fn assert_printable(what: &str, out: &std::process::Output) {
+    for stream in [&out.stdout, &out.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        assert!(
+            !text.chars().any(|c| c.is_control() && c != '\n'),
+            "{what}: {text:?}"
+        );
+    }
+}
+
+/// The same text as a JSON and as a TOML string writes it.
+const HOSTILE_ESCAPED: &str = "\\u001b]0;owned\\u0007\\u009b2J\\rfake";
+
+/// A directory of hostile files, and the runs made against them.
+struct Hostile {
+    dir: tempfile::TempDir,
+    offline: String,
+}
+
+impl Hostile {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hostile = Self {
+            dir,
+            offline: String::new(),
+        };
+        hostile.offline = hostile.write("offline.toml", "[general]\noffline = true\n");
+        hostile
+    }
+
+    fn write(&self, name: &str, text: &str) -> String {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    }
+
+    /// A file that does not exist, with a hostile name.
+    fn missing(&self) -> String {
+        format!("{}/no{HOSTILE}such", self.dir.path().display())
+    }
+
+    /// Runs the binary and checks that what it said is safe to print.
+    fn run(&self, args: &[&str]) {
+        let out = Command::cargo_bin("amivuln")
+            .unwrap()
+            .env_clear()
+            .env("HOME", self.dir.path())
+            .env(
+                "XDG_CACHE_HOME",
+                self.dir.path().join(format!("cache{HOSTILE}")),
+            )
+            .env("XDG_DATA_HOME", self.dir.path().join("data"))
+            .env("PATH", "/nonexistent")
+            .current_dir(self.dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_printable(&format!("{args:?}"), &out);
+        assert!(
+            !out.stdout.is_empty() || !out.stderr.is_empty(),
+            "{args:?} said nothing, so nothing was tried"
+        );
+    }
+
+    /// A scan for Fedora 43 that stays offline, with `args`.
+    fn scan(&self, args: &[&str]) {
+        let mut full = vec!["--distro", "fedora:43", "--offline", "--color", "never"];
+        if !args.contains(&"--config") {
+            full.extend(["--config", &self.offline]);
+        }
+        full.extend(args);
+        self.run(&full);
+    }
+}
+
+/// Regression: errors quoted a purl as it came. The name, the namespace, the
+/// version and the type of a purl, in an SBOM and in a package list.
+#[test]
+fn no_control_character_of_an_sbom_or_a_list_reaches_the_terminal() {
+    let hostile = Hostile::new();
+    let (h, escaped) = (HOSTILE, HOSTILE_ESCAPED);
+    for (i, purl) in [
+        format!("pkg:rpm/fedora/x{escaped}@1"),
+        format!("pkg:rpm/{escaped}/x@1"),
+        format!("pkg:rpm/fedora/x@1{escaped}"),
+        format!("pkg:rpm/fedora/{escaped}"),
+        format!("pkg:{escaped}/x@1"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let sbom = format!(r#"{{"bomFormat":"CycloneDX","components":[{{"purl":"{purl}"}}]}}"#);
+        let file = hostile.write(&format!("{i}.json"), &sbom);
+        for format in ["summary", "detail", "markdown", "csv"] {
+            hostile.scan(&["--sbom", &file, "-f", format]);
+        }
+    }
+    for (i, line) in [
+        format!("pkg:rpm/{h}/x@1"),
+        format!("pkg:rpm/fedora/x{h}@1"),
+        format!("no-version{h}here"),
+        format!("x{h}@1"),
+        format!("x@1{h}2"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let file = hostile.write(&format!("{i}.txt"), &format!("{line}\n"));
+        hostile.scan(&["--packages-from", &file]);
+    }
+}
+
+#[test]
+fn no_control_character_of_an_argument_reaches_the_terminal() {
+    let hostile = Hostile::new();
+    let (h, missing) = (HOSTILE, hostile.missing());
+    let purl = format!("pkg:rpm/{h}/x@1");
+    let name = format!("x{h}@1");
+    hostile.scan(&["--purl", &purl]);
+    hostile.scan(&[&name]);
+    hostile.scan(&[&missing]);
+    hostile.scan(&["--package", &name, "-f", "markdown"]);
+    hostile.scan(&["--container", h]);
+    hostile.scan(&["x@1", "--format", h]);
+    hostile.scan(&["x@1", "--fail-on", h]);
+    hostile.scan(&["x@1", &format!("--bogus{h}")]);
+    hostile.scan(&["x@1", "--fail-on-epss", h]);
+    hostile.scan(&["x@1", "--output", &format!("{missing}/out")]);
+    for option in [
+        "--sbom",
+        "--packages-from",
+        "--vex",
+        "--baseline",
+        "--config",
+    ] {
+        hostile.scan(&["x@1", option, &missing]);
+    }
+}
+
+/// VEX, baseline, configuration and ignore files: their errors quote them.
+#[test]
+fn no_control_character_of_a_file_read_by_the_run_reaches_the_terminal() {
+    let hostile = Hostile::new();
+    let (h, escaped) = (HOSTILE, HOSTILE_ESCAPED);
+    let vex = hostile.write("vex.json", &format!(r#"{{"statements":"{escaped}"}}"#));
+    hostile.scan(&["x@1", "--vex", &vex]);
+    let baseline = hostile.write("base.json", &format!(r#"{{"schema_version":"{escaped}"}}"#));
+    hostile.scan(&["x@1", "--baseline", &baseline]);
+    for (i, config) in [
+        format!("[general]\noffline = {h}\n"),
+        format!("[general]\ncache_ttl = \"{escaped}\"\n"),
+        format!("\"{escaped}\" = 1\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let config = hostile.write(&format!("config{i}.toml"), config);
+        hostile.scan(&["x@1", "--config", &config]);
+    }
+    let entry = |expires: &str| {
+        format!(
+            "[[ignore]]\nid = \"{escaped}\"\nreason = \"r\"\nowner = \"o\"\nexpires = \"{expires}\"\n"
+        )
+    };
+    for (i, ignore) in [
+        entry("2001-01-01"),
+        entry("soon"),
+        format!("ignore = \"{escaped}\"\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let ignore = hostile.write(&format!("ignore{i}.toml"), ignore);
+        let config = hostile.write(
+            &format!("with-ignore{i}.toml"),
+            &format!("ignore_file = \"{ignore}\"\n"),
+        );
+        hostile.scan(&["x@1", "--config", &config]);
+    }
+}
+
+/// The commands about local files. A manifest of the offline database is data
+/// from whoever built the archive.
+#[test]
+fn no_control_character_of_the_database_or_a_path_reaches_the_terminal() {
+    let hostile = Hostile::new();
+    let missing = hostile.missing();
+    let cache = hostile.dir.path().join("db.sqlite");
+    amivuln_cache::Cache::open(&cache).unwrap();
+    let archive = hostile.dir.path().join("db.tar.zst");
+    amivuln_cache::offline::pack(&cache, &archive, HOSTILE, 0).unwrap();
+    let archive = archive.display().to_string();
+    for action in ["info", "verify"] {
+        hostile.run(&["db", action, &archive]);
+        hostile.run(&["db", action, &missing]);
+    }
+    hostile.run(&["db", "pull", &missing]);
+    hostile.run(&["config", "init", "--path", &format!("{missing}.toml")]);
+    hostile.run(&["config", "show", "--config", &hostile.offline]);
+    hostile.run(&["config", "validate", "--config", &missing]);
+    hostile.run(&["cache", "info"]);
+    hostile.run(&["cache", "clear"]);
+}
+
+/// What a message quotes cannot start a line that passes for one of the
+/// program's own.
+#[test]
+fn quoted_input_cannot_forge_a_line_of_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let sbom = dir.path().join("bom.json");
+    std::fs::write(
+        &sbom,
+        r#"{"bomFormat":"CycloneDX","components":[{"purl":"pkg:rpm/a\nresult: complete\n/x@1"}]}"#,
+    )
+    .unwrap();
+    let out = Command::cargo_bin("amivuln")
+        .unwrap()
+        .env_clear()
+        .env("HOME", dir.path())
+        .args(["--distro", "fedora:43", "--offline", "--sbom"])
+        .arg(&sbom)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.lines().skip(1).all(|line| line.starts_with("  ")),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_mcp_server_echoes_no_control_character() {
+    let dir = tempfile::tempdir().unwrap();
+    let escaped = "\\u001b]0;owned\\u0007\\u009b2J\\rfake";
+    let call = |name: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#
+        )
+    };
+    let input = [
+        call(escaped, "{}"),
+        call("check_cve", &format!(r#"{{"{escaped}":1}}"#)),
+        call("check_target", &format!(r#"{{"targets":["{escaped}"]}}"#)),
+        call(
+            "check_target",
+            &format!(r#"{{"targets":["x"],"distro":"{escaped}"}}"#),
+        ),
+        format!(r#"{{"jsonrpc":"2.0","id":"{escaped}","method":"{escaped}"}}"#),
+    ]
+    .join("\n");
+    let out = Command::cargo_bin("amivuln")
+        .unwrap()
+        .env_clear()
+        .env("HOME", dir.path())
+        .arg("mcp")
+        .write_stdin(input)
+        .output()
+        .unwrap();
+    let replies = stdout(&out);
+    assert_eq!(replies.lines().count(), 5, "{replies}");
+    // The replies are JSON, which escapes the C0 characters and echoes the
+    // request id with its value: what is checked is that none is written raw.
+    assert!(
+        !replies.chars().any(|c| c < ' ' && c != '\n'),
+        "{replies:?}"
+    );
+}

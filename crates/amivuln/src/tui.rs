@@ -12,7 +12,7 @@ pub(crate) fn run(
     _env: &crate::app::Env,
     err: &mut dyn std::io::Write,
 ) -> amivuln_core::ExitCode {
-    let _ = writeln!(err, "{}", amivuln_core::i18n::tr("error.tui_feature"));
+    crate::app::say(err, &amivuln_core::i18n::tr("error.tui_feature"));
     amivuln_core::ExitCode::Usage
 }
 
@@ -138,7 +138,7 @@ mod terminal {
         let mut stdout = std::io::stdout();
         let backend = ratatui::backend::CrosstermBackend::new(&mut stdout);
         let Ok(mut terminal) = ratatui::Terminal::new(backend) else {
-            let _ = writeln!(err, "{}", amivuln_core::i18n::tr("error.terminal"));
+            crate::app::say(err, &amivuln_core::i18n::tr("error.terminal"));
             return ExitCode::Internal;
         };
         let _ = crossterm::terminal::enable_raw_mode();

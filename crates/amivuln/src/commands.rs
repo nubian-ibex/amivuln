@@ -15,7 +15,7 @@ use amivuln_report::{
 use amivuln_resolve::scan_stale;
 
 use crate::app::{
-    CheckMode, Env, check_with, host_ecosystem, host_meta, result_complete, run_conditions,
+    CheckMode, Env, check_with, host_ecosystem, host_meta, result_complete, run_conditions, say,
     settings, today, usage,
 };
 use crate::cli::{Cli, Global};
@@ -157,7 +157,7 @@ pub(crate) fn cve(
         // A closed pipe (`| head`) is not an error worth a message. The run
         // goes on to its exit code, which the reader does not change.
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            let _ = writeln!(err, "{}", tr_args("error.write_report", &[("error", &e)]));
+            say(err, &tr_args("error.write_report", &[("error", &e)]));
             return ExitCode::Internal;
         }
     }
@@ -232,7 +232,7 @@ pub(crate) fn pending(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn W
         // A closed pipe (`| head`) is not an error worth a message. The run
         // goes on to its exit code, which the reader does not change.
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            let _ = writeln!(err, "{}", tr_args("error.write_report", &[("error", &e)]));
+            say(err, &tr_args("error.write_report", &[("error", &e)]));
             return ExitCode::Internal;
         }
     }
@@ -338,7 +338,7 @@ pub(crate) fn restart(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn W
         // A closed pipe (`| head`) is not an error worth a message. The run
         // goes on to its exit code, which the reader does not change.
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            let _ = writeln!(err, "{}", tr_args("error.write_report", &[("error", &e)]));
+            say(err, &tr_args("error.write_report", &[("error", &e)]));
             return ExitCode::Internal;
         }
     }

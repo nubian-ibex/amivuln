@@ -291,7 +291,7 @@ fn write_finding(
         tr_args(
             "finding.kev",
             &[
-                ("added", &k.added),
+                ("added", &sanitize_terminal(&k.added)),
                 (
                     "ransomware",
                     &if k.ransomware {
