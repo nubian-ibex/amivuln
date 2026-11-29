@@ -30,9 +30,11 @@ not visible in this data.
 
 RHEL is judged from OSV's `Red Hat` ecosystem, which republishes Red Hat
 security advisories (RHSA and RHBA). OSV files a package under the repository
-it ships in (`Red Hat:enterprise_linux:9::baseos`, `::appstream`, `::crb`) and
-the rpm database does not record which, so amivuln asks all three and merges
-the answers. One CVE usually has several fixes, one per minor stream (GA, EUS,
+it ships in (`Red Hat:enterprise_linux:9::baseos`) and the rpm database does
+not record which, so amivuln asks `baseos`, `appstream`, `crb`, `extensions`,
+`fastdatapath`, `highavailability`, `nfv`, `realtime` (the two that hold
+`kernel-rt`), `resilientstorage`, `sap`, `sap_hana` and `supplementary`, and
+merges the answers. One CVE usually has several fixes, one per minor stream (GA, EUS,
 E4S). amivuln follows the Fedora rule: an installed version at or above any
 published fix is patched, and an older one is reported against the lowest fix.
 A host that is not on the lowest stream can therefore see a fix it cannot

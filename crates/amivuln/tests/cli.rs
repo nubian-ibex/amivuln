@@ -1707,6 +1707,60 @@ async fn osv_advisories_stay_with_the_package_they_were_found_for() {
     assert!(ids("curl").is_empty(), "curl inherited {:?}", ids("curl"));
 }
 
+/// Red Hat files kernel-rt under the nfv and realtime repositories only.
+#[tokio::test(flavor = "multi_thread")]
+async fn rhel_real_time_kernel_is_judged_by_the_repository_that_ships_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/querybatch"))
+        .respond_with(|req: &wiremock::Request| {
+            let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let results: Vec<_> = asked["queries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|q| {
+                    let hit = q["package"]["ecosystem"] == "Red Hat:enterprise_linux:9::nfv"
+                        && q["package"]["name"] == "kernel-rt-core";
+                    if hit {
+                        serde_json::json!({"vulns": [{"id": "RHSA-2099:0001"}]})
+                    } else {
+                        serde_json::json!({})
+                    }
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "results": results }))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/vulns/RHSA-2099:0001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "RHSA-2099:0001",
+            "upstream": ["CVE-2099-0001"],
+            "affected": [{
+                "package": {"ecosystem": "Red Hat:enterprise_linux:9::nfv", "name": "kernel-rt-core"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0:5.14.0-700.1.1.el9"}]}]
+            }]
+        })))
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("cfg.toml"),
+        format!(
+            "[network]\nallow_insecure_http = true\n[sources.distro]\nurl = \"{}\"\n\
+             [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n\
+             [sources.rhel_unpatched]\nenabled = false\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let (code, v) = ask_ubuntu(&home, "rhel:9", "kernel-rt-core@5.14.0-70.13.1.el9_0").await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["id"], "CVE-2099-0001", "{v}");
+}
+
 /// A RHEL host also sees the CVEs Red Hat has not fixed, from its OVAL file; the
 /// file is read once and the second run answers from the cache.
 #[tokio::test(flavor = "multi_thread")]
