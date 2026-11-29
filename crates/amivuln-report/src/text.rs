@@ -119,7 +119,7 @@ fn write_target_header(out: &mut dyn Write, t: &TargetReport) -> io::Result<()> 
 fn write_counts(out: &mut dyn Write, opts: RenderOptions, s: &Summary) -> io::Result<()> {
     write!(
         out,
-        "  {} {}   {} {}   {} {}   {} {}   KEV {}",
+        "  {} {}   {} {}   {} {}   {} {}",
         severity_label(opts, Severity::Critical),
         s.critical,
         severity_label(opts, Severity::High),
@@ -127,9 +127,17 @@ fn write_counts(out: &mut dyn Write, opts: RenderOptions, s: &Summary) -> io::Re
         severity_label(opts, Severity::Medium),
         s.medium,
         severity_label(opts, Severity::Low),
-        s.low,
-        s.kev
+        s.rated_low()
     )?;
+    if s.unknown > 0 {
+        write!(
+            out,
+            "   {} {}",
+            severity_label(opts, Severity::Unknown),
+            s.unknown
+        )?;
+    }
+    write!(out, "   KEV {}", s.kev)?;
     if let Some(e) = s.epss_max {
         write!(out, "   EPSS max {e:.2}")?;
     }
@@ -733,6 +741,46 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::report;
     use super::*;
+
+    /// A finding no data rates is not shown as a low one. The JSON `low` count
+    /// keeps including it, with the number of them beside it.
+    #[test]
+    fn unrated_findings_are_counted_apart() {
+        let opts = RenderOptions::default();
+        let rendered = |r: &RunReport| {
+            let mut text = Vec::new();
+            render_summary(r, opts, &mut text).unwrap();
+            let mut markdown = Vec::new();
+            crate::other::render_markdown(r, &mut markdown).unwrap();
+            let mut json = Vec::new();
+            crate::json::render_json(r, &mut json).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            (
+                String::from_utf8(text).unwrap(),
+                String::from_utf8(markdown).unwrap(),
+                json["targets"][0]["summary"].clone(),
+            )
+        };
+        let mut r = report(true);
+        let (text, markdown, summary) = rendered(&r);
+        assert!(text.contains("LOW 1   KEV 1"), "{text}");
+        assert!(!text.contains("UNKNOWN"), "{text}");
+        assert!(markdown.contains("1 low);"), "{markdown}");
+        assert_eq!(summary["low"], 1);
+        assert_eq!(summary.get("unknown"), None);
+
+        r.targets[0].findings.push(Finding::new(
+            "CVE-0000-0004",
+            Severity::Unknown,
+            Verdict::Affected { fixed_in: None },
+        ));
+        let (text, markdown, summary) = rendered(&r);
+        assert!(text.contains("LOW 1   UNKNOWN 1   KEV 1"), "{text}");
+        assert!(markdown.contains("Affected: 3 "), "{markdown}");
+        assert!(markdown.contains("1 low, 1 unknown);"), "{markdown}");
+        assert_eq!(summary["low"], 2);
+        assert_eq!(summary["unknown"], 1);
+    }
 
     #[test]
     fn a_release_keeps_its_leading_zero_in_the_label() {

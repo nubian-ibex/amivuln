@@ -119,6 +119,9 @@ struct JsonSummary {
     high: usize,
     medium: usize,
     low: usize,
+    /// How many of `low` have unknown severity; absent when none has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unknown: Option<usize>,
     kev: usize,
     epss_max: Option<f64>,
     unverified: usize,
@@ -310,6 +313,7 @@ fn target(t: &TargetReport) -> JsonTarget<'_> {
             high: sum.high,
             medium: sum.medium,
             low: sum.low,
+            unknown: (sum.unknown > 0).then_some(sum.unknown),
             kev: sum.kev,
             epss_max: sum.epss_max,
             unverified: sum.unverified,
@@ -1234,6 +1238,11 @@ mod tests {
             full("CVE-0000-0004", Verdict::Patched),
             full("CVE-0000-0005", Verdict::NotAffected("why".into())),
             Finding::new("CVE-0000-0006", Severity::Unknown, Verdict::Unverified),
+            Finding::new(
+                "CVE-0000-0007",
+                Severity::Unknown,
+                Verdict::Affected { fixed_in: None },
+            ),
         ];
         // `pending` lists the other packages of the same source.
         let mut sibling = target.clone();
@@ -1257,6 +1266,7 @@ mod tests {
             let mut buf = Vec::new();
             render_json(&r, &mut buf).unwrap();
             validate(run, &parsed(&buf));
+            assert_eq!(parsed(&buf)["targets"][0]["summary"]["unknown"], 1);
 
             let updates =
                 amivuln_core::pending_updates(&r.targets, &std::collections::BTreeMap::new());
