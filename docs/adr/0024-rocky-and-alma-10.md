@@ -41,9 +41,9 @@ These runs include the fixes of ADR-0018's amendments of 2026-11-28.
 | Image | listed by dnf | matched | missed |
 | --- | --- | --- | --- |
 | Rocky Linux 10.0 | 465 | 465 | 0 |
-| Rocky Linux 10.0, extra | 863 | 821 | 42 |
+| Rocky Linux 10.0, extra | 935 | 893 | 42 |
 | Rocky Linux 10.1 | 424 | 424 | 0 |
-| Rocky Linux 10.1, extra | 765 | 723 | 42 |
+| Rocky Linux 10.1, extra | 825 | 783 | 42 |
 | Rocky Linux 10.3 | 55 | 55 | 0 |
 | Rocky Linux 10.3, extra | 53 | 53 | 0 |
 | AlmaLinux 10.0 | 486 | 390 | 96 |
@@ -58,13 +58,16 @@ These runs include the fixes of ADR-0018's amendments of 2026-11-28.
   4.
 - The 42 Rocky pairs missed on each extra image are `httpd` CVEs: 36 that OSV
   leaves out of an advisory and 6 of a bugfix advisory OSV does not hold.
-- amivuln also reports pairs `dnf` does not list on Rocky Linux (73 to 325 on
+- amivuln also reports pairs `dnf` does not list on Rocky Linux (73 to 265 on
   10.0 and 10.1). The installed version, or the source's release for a
   subpackage, is older than the stated fix; the repositories' `updateinfo` lacks
-  the advisory or the binary, or states an epoch the package does not have.
-- Without the epoch fixes of ADR-0018, measured before the amendment on open
-  advisories: Rocky Linux 10.0 extra missed 68 pairs, an up to date 10.3 showed
-  6 wrong `perl` findings, and old `bind` packages showed nothing.
+  the advisory or the binary.
+- Rocky Linux's repositories listed `bind` with a cut epoch when first measured,
+  and `dnf` then listed 72 and 60 pairs fewer on the extra images; they now list the
+  whole epoch, while OSV still writes the cut one.
+- Without the epoch fixes of ADR-0018, measured before the other amendments:
+  Rocky Linux 10.0 extra missed 68 pairs, an up to date 10.3 showed 6 wrong
+  `perl` findings, and old `bind` packages showed nothing.
 
 ## Options
 
