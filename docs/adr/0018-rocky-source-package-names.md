@@ -154,9 +154,11 @@ Rocky Linux's errata, and OSV's Rocky Linux data with them, keep only the last
 digit of a two-digit epoch: `bind` and `bind9.16` (32) are written with 2,
 `aspell` and `dhcp` (12) with 2, `libpcap` and `tcpdump` (14) with 4,
 `qemu-kvm` (17 and 18) with 7 and 8, on releases 8, 9 and 10. Compared as
-written, every old build of them reads as patched, and `dnf updateinfo` lists
-nothing for them either. On a Rocky Linux 9.3 image with the 9.3 `bind`,
-`libpcap` and `tcpdump`, amivuln 1.3.1 showed no finding with a fix for them.
+written, every old build of them reads as patched, and `dnf updateinfo` first
+listed nothing for them either. Later the same day the Rocky Linux 9 and 10
+repositories listed `bind` with its whole epoch, while OSV still wrote 2. On a
+Rocky Linux 9.3 image with the 9.3 `bind`, `libpcap` and `tcpdump`, amivuln
+1.3.1 showed no finding with a fix for them.
 
 Decision: on Rocky Linux, when the installed epoch has two or more digits, OSV
 is also asked with the last digit alone, and a fix written with that digit is
