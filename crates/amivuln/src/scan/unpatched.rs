@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use amivuln_cache::Lookup;
 use amivuln_core::{
-    Finding, SourceId, SourceReport, SourceStatus, TargetReport, Verdict, VexStatement, apply_vex,
-    is_module_build, sort_findings,
+    Finding, PackageRef, SourceId, SourceReport, SourceStatus, TargetReport, Verdict, VexStatement,
+    apply_vex, is_module_build, sort_findings,
 };
 use amivuln_sources::http::{Response, Validators};
 use amivuln_sources::redhat_oval::UnpatchedIndex;
@@ -93,11 +93,12 @@ pub(super) fn stream_unknown(reports: &[TargetReport], release: u16) -> bool {
 
 /// Why release `release` has no list, naming each distribution among the
 /// packages that is judged by it.
-fn no_list(reports: &[TargetReport], release: u16) -> String {
-    let rebuilds: std::collections::BTreeSet<&str> = reports
+fn no_list(packages: &[(String, PackageRef)], release: u16) -> String {
+    let rebuilds: std::collections::BTreeSet<&str> = packages
         .iter()
-        .filter(|t| release_of(t.package.ecosystem) == Some(release))
-        .filter_map(|t| match t.package.ecosystem {
+        .map(|(_, p)| &p.ecosystem)
+        .filter(|eco| release_of(**eco) == Some(release))
+        .filter_map(|eco| match eco {
             Ecosystem::Rocky(_) => Some("Rocky Linux"),
             Ecosystem::Alma(_) => Some("AlmaLinux"),
             _ => None,
@@ -130,7 +131,7 @@ pub(super) async fn load_unpatched(
     f: &Fetcher<'_>,
     cfg: &Config,
     release: u16,
-    reports: &[TargetReport],
+    packages: &[(String, PackageRef)],
 ) -> (Option<UnpatchedIndex>, SourceReport) {
     let source = &cfg.sources.rhel_unpatched;
     let report = |status: SourceStatus, age: Duration| {
@@ -143,7 +144,7 @@ pub(super) async fn load_unpatched(
         );
     }
     if !matches!(release, 8 | 9) {
-        let why = no_list(reports, release);
+        let why = no_list(packages, release);
         return (None, report(SourceStatus::Skipped(why), Duration::ZERO));
     }
     let key = format!("redhat-oval-index:v2:{release}");
@@ -323,6 +324,21 @@ mod tests {
         .unwrap()
     }
 
+    /// A package list that names a rebuild of the release, as the skip
+    /// message's detail does.
+    fn packages_rocky(release: u16) -> Vec<(String, amivuln_core::PackageRef)> {
+        vec![("c:openssl".to_owned(), {
+            let mut p = amivuln_resolve::from_name_version(
+                Ecosystem::Rocky(release),
+                "openssl",
+                "1:3.0.7-1.el9",
+            )
+            .unwrap();
+            amivuln_resolve::set_source(&mut p, "openssl", None);
+            p
+        })]
+    }
+
     fn target(name: &str, eco: Ecosystem, findings: Vec<Finding>) -> TargetReport {
         TargetReport {
             input: name.to_owned(),
@@ -373,7 +389,8 @@ mod tests {
             offline_db: Some(&installed),
             nvd_http: None,
         };
-        let (found, report) = load_unpatched(&fetcher, &Config::default(), 9).await;
+        let (found, report) =
+            load_unpatched(&fetcher, &Config::default(), 9, &packages_rocky(9)).await;
         assert_eq!(found, Some(index()));
         assert_eq!(report.status, SourceStatus::Stale);
         assert_eq!(report.age, Duration::from_secs(1000));
@@ -408,14 +425,16 @@ mod tests {
             nvd_http: None,
         };
         for (now, expected) in [(5, SourceStatus::Ok), (50, SourceStatus::Stale)] {
-            let (found, report) = load_unpatched(&at(now), &Config::default(), 9).await;
+            let (found, report) =
+                load_unpatched(&at(now), &Config::default(), 9, &packages_rocky(9)).await;
             let found = found.unwrap();
             assert_eq!(found.for_component("openssl").count(), 1);
             // It has no module builds, which the caller reports.
             assert!(found.module_builds().is_none());
             assert_eq!(report.status, expected);
         }
-        let (found, report) = load_unpatched(&at(500), &Config::default(), 9).await;
+        let (found, report) =
+            load_unpatched(&at(500), &Config::default(), 9, &packages_rocky(9)).await;
         assert!(found.is_none());
         assert!(matches!(report.status, SourceStatus::Failed(_)));
     }

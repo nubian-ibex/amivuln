@@ -409,9 +409,6 @@ fn mark_alma_10(resolved: &[(String, PackageRef)], sources: &mut [SourceReport])
     }
 }
 
-/// Adds the CVEs Red Hat has not fixed, which are not in OSV, from its OVAL
-/// file of each release among the packages, whatever the host is.
-async fn add_unfixed(
 /// Red Hat's OVAL file of each release among the packages, whatever the host
 /// is. It is read before they are judged: it tells the stream of a module fix.
 async fn load_unfixed(
@@ -425,7 +422,7 @@ async fn load_unfixed(
         .collect();
     let mut files = Unfixed::new();
     for release in releases {
-        let file = unpatched::load_unpatched(fetcher, cfg, release).await;
+        let file = unpatched::load_unpatched(fetcher, cfg, release, resolved).await;
         files.insert(release, file);
     }
     files
