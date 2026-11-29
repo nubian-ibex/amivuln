@@ -411,7 +411,9 @@ impl HttpClient {
     ///
     /// See [`HttpError`]. Bodies above 4 GiB are refused.
     pub async fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, HttpError> {
-        let response = self.execute(url, |client| client.get(url)).await?;
+        let response = self
+            .execute(url, |client, url| client.get(url.clone()))
+            .await?;
         if !response.status().is_success() {
             return Err(HttpError::Status(response.status().as_u16()));
         }
