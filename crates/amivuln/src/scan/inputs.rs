@@ -330,7 +330,30 @@ pub(crate) fn resolve_scope(
     if cli.global.extras.flatpak {
         read_flatpak(&mut resolved, &mut unresolved);
     }
+    unresolved.extend(unverified_releases(&resolved));
     Ok((resolved, unresolved))
+}
+
+/// One entry per `distro` value that names no release to compare with: its
+/// packages are judged as asked, and the run says nothing confirms that.
+fn unverified_releases(resolved: &[(String, PackageRef)]) -> Vec<Unresolved> {
+    let mut found = std::collections::BTreeMap::new();
+    // The input of a package given as a purl is the purl.
+    for (input, package) in resolved {
+        if let Some(value) = amivuln_resolve::unverified_distro(input, package.ecosystem) {
+            let release = amivuln_resolve::distro_flag(package.ecosystem);
+            *found.entry((value, release)).or_insert(0_usize) += 1;
+        }
+    }
+    found
+        .into_iter()
+        .map(|((value, release), n)| Unresolved {
+            input: format!("distro={value}"),
+            reason: format!(
+                "{n} package(s) carry it and it names no release to compare with {release}; they were judged as {release}, which nothing confirms"
+            ),
+        })
+        .collect()
 }
 
 /// True for a kernel release as the kernel writes it. It becomes part of a

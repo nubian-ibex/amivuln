@@ -4315,3 +4315,82 @@ async fn an_input_a_command_does_not_read_is_a_usage_error() {
         );
     }
 }
+
+/// Regression: the `distro=` qualifier was ignored, so a package of another
+/// release was judged as the one `--distro` names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purl_of_another_release_is_never_judged_as_this_one() {
+    let server = MockServer::start().await;
+    mount_fedora(&server).await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let purl =
+        |distro: &str| format!("pkg:rpm/fedora/python3-multipart@1.3.0-1.fc43?distro={distro}");
+    let list = sb.path().join("list.txt");
+    let sbom = sb.path().join("bom.cdx.json");
+    let write = |distro: &str| {
+        std::fs::write(&list, format!("{}\n", purl(distro))).unwrap();
+        std::fs::write(
+            &sbom,
+            format!(
+                r#"{{"bomFormat":"CycloneDX","components":[{{"purl":"{}"}}]}}"#,
+                purl(distro)
+            ),
+        )
+        .unwrap();
+    };
+    let ask = |input: &[&str]| {
+        let mut cmd = sb.cmd();
+        cmd.args(input)
+            .args(["--distro", "fedora:99", "-f", "json"]);
+        async move {
+            tokio::task::spawn_blocking(move || cmd.output().unwrap())
+                .await
+                .unwrap()
+        }
+    };
+    let (list_arg, sbom_arg) = (list.display().to_string(), sbom.display().to_string());
+    let files = [["--packages-from", &list_arg], ["--sbom", &sbom_arg]];
+    let needle = "the purl says distro=fedora-42";
+
+    write("fedora-42");
+    for input in files {
+        let out = ask(&input).await;
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(64), "{input:?}: {}", stdout(&out));
+        assert!(err.contains(needle), "{input:?}: {err}");
+    }
+    let other = purl("fedora-42");
+    let out = ask(&["--purl", &other]).await;
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["targets"], serde_json::json!([]), "{v}");
+    assert!(
+        v["unresolved"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains(needle),
+        "{v}"
+    );
+
+    // The release agrees: judged as before.
+    write("fedora-99");
+    let same = purl("fedora-99");
+    for input in [files[0], files[1], ["--purl", &same]] {
+        let out = ask(&input).await;
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{input:?}: {v}");
+        assert_eq!(v["unresolved"], serde_json::json!([]), "{v}");
+    }
+
+    // No release to compare with: judged, and said.
+    write("fedora-rawhide");
+    let rolling = purl("fedora-rawhide");
+    for input in [files[0], files[1], ["--purl", &rolling]] {
+        let out = ask(&input).await;
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(3), "{input:?}: {v}");
+        assert_eq!(v["targets"][0]["summary"]["high"], 1, "{v}");
+        assert_eq!(v["unresolved"][0]["input"], "distro=fedora-rawhide", "{v}");
+    }
+}

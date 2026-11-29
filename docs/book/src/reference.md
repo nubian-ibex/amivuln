@@ -31,7 +31,7 @@
 - `--distro fedora:NN|arch|debian:NN|ubuntu:NN.NN|alpine:N.NN|opensuse:NN.N|opensuse:tumbleweed|gentoo|rhel:N[.M]|rocky:N|alma:N`: treat the host as this distribution
 - `--baseline FILE`: a previous `-f json` report; only findings absent from it violate `--fail-on`
 - `--pid PID`: check the executable of a running process (repeatable); a process that is gone, unreadable or whose executable was replaced on disk is reported as unresolved
-- `--sbom FILE`: check the OS packages of a CycloneDX JSON SBOM (rpm, deb, apk and alpm purls); other components are listed as unresolved, one entry per purl type
+- `--sbom FILE`: check the OS packages of a CycloneDX JSON SBOM (rpm, deb, apk and alpm purls); other components are listed as unresolved, one entry per purl type. A purl whose namespace or `distro` qualifier is another distribution or release than `--distro` (or the host) is an error, in a package list too (see The release a purl states in the guide)
 - `--vex FILE`: an `OpenVEX` document; a `not_affected` statement overrides the verdict and shows the author and justification
 - `--kernel`: also check the kernel that is running, whatever else is installed (see the guide)
 - `--explain`: under each finding of the detail output, say in plain words why it is reported (templates over the run's own data; no model, nothing sent)
