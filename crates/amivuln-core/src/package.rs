@@ -310,7 +310,34 @@ pub fn is_module_build(version: &str) -> bool {
     version.contains(".module+") || version.contains(".module_el")
 }
 
+/// The build id of a Red Hat module build, `25285+c731a801` in
+/// `22.23.4-2.module+el8.10.0+25285+c731a801`: every package of one build of one
+/// module stream carries it.
+#[must_use]
+pub fn module_build_id(version: &str) -> Option<&str> {
+    let (_, tail) = version.split_once(".module+")?;
+    // After the release the module was built for: `el8.10.0` or `el8.0.0.z`.
+    let (_, id) = tail.split_once('+')?;
+    let (number, context) = id.split_once('+')?;
+    let hex = context
+        .find(|c: char| !c.is_ascii_hexdigit())
+        .unwrap_or(context.len());
+    let numbered = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+    (numbered && hex > 0)
+        .then(|| id.get(..number.len() + 1 + hex))
+        .flatten()
+}
+
 impl PackageRef {
+    /// Whether an rpm package belongs to a module: the input states its stream,
+    /// or its release carries the module marker, which a few packages of a
+    /// module lack.
+    #[must_use]
+    pub fn in_module(&self) -> bool {
+        self.module_stream.is_some()
+            || matches!(&self.version, Version::Rpm(v) if is_module_build(&v.to_string()))
+    }
+
     /// The name OSV files this package's advisories under: the source package
     /// on Alpine, Debian, Ubuntu and openSUSE, so a binary such as `libssl3` is
     /// asked about as `openssl`, and the installed name elsewhere.
@@ -342,6 +369,31 @@ impl PackageRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_build_id_of_a_module_build_is_read() {
+        for (version, id) in [
+            (
+                "1:22.23.4-2.module+el8.10.0+25285+c731a801",
+                Some("25285+c731a801"),
+            ),
+            (
+                "6.gitfa98132.module+el8.0.0.z+3418+a72cf898",
+                Some("3418+a72cf898"),
+            ),
+            (
+                "1-1.module+el8.10.0+25285+c731a801.1",
+                Some("25285+c731a801"),
+            ),
+            ("1-1.module_el8.9.0+3827+4dc2c0a1", None),
+            ("1-1.module+el8.10.0", None),
+            ("1-1.module+el8.10.0+x+c731a801", None),
+            ("1-1.module+el8.10.0+1+", None),
+            ("3.0.7-1.el9", None),
+        ] {
+            assert_eq!(module_build_id(version), id, "{version}");
+        }
+    }
 
     #[test]
     fn mixed_kinds_do_not_compare() {

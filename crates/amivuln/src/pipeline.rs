@@ -15,6 +15,7 @@ use amivuln_sources::fedora::Updateinfo;
 use amivuln_sources::glsa::GlsaData;
 use amivuln_sources::kev::Kev;
 use amivuln_sources::osv::OsvData;
+use amivuln_sources::redhat_oval::ModuleBuilds;
 
 /// How serious a verdict is, so statements about one CVE can be merged.
 fn rank(v: &Verdict) -> u8 {
@@ -273,14 +274,23 @@ pub fn fedora_assess(pkg: &PackageRef, info: &Updateinfo, vex: &[VexStatement]) 
 /// installed build means the build is affected. An advisory that matched this
 /// version but records no fix at all is an open issue: affected, with no
 /// version to move to.
+///
+/// A RHEL module fix judges nothing here: see [`osv_assess`].
 #[must_use]
 pub fn osv_findings(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Vec<Finding> {
-    osv_assess(pkg, osv, vex).findings
+    osv_assess(pkg, osv, None, vex).findings
 }
 
-/// Like [`osv_findings`], keeping the settled CVEs too.
+/// Like [`osv_findings`], keeping the settled CVEs too. `builds` are the module
+/// streams of Red Hat's module builds, which tell whether a module fix applies
+/// to a RHEL package (ADR-0023); without them none does.
 #[must_use]
-pub fn osv_assess(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Assessment {
+pub fn osv_assess(
+    pkg: &PackageRef,
+    osv: &OsvData,
+    builds: Option<&ModuleBuilds>,
+    vex: &[VexStatement],
+) -> Assessment {
     if let Version::Semver(installed) = &pkg.version {
         return osv_language_assessment(pkg, installed, osv, vex);
     }
@@ -289,7 +299,7 @@ pub fn osv_assess(pkg: &PackageRef, osv: &OsvData, vex: &[VexStatement]) -> Asse
     cves.sort_unstable();
     cves.dedup();
     for cve in cves {
-        let Some(mut verdict) = judge(pkg, osv, &cve) else {
+        let Some(mut verdict) = judge(pkg, osv, builds, &cve) else {
             continue;
         };
         apply_vex(&mut verdict, vex, &cve);
@@ -427,7 +437,7 @@ fn standing(pkg: &PackageRef, fixes: &[(String, String)]) -> Standing {
             .collect();
         named
             .iter()
-            .any(|fix| !another_world(pkg, &rpm_version(fix)))
+            .any(|fix| !another_world(pkg, &rpm_version(fix), None))
             .then(|| {
                 named
                     .iter()
@@ -559,7 +569,8 @@ fn source_release_verdict(pkg: &PackageRef, published: &[(String, String)]) -> O
     };
     let mut fixes = published.to_vec();
     let source_fixes = fixes.iter().filter(|(name, _)| name == source).count();
-    fixes.retain(|(_, fix)| !another_world(pkg, &rpm_version(&restore_epoch(pkg, fix))));
+    // Rocky Linux only, whose streams Red Hat's builds say nothing about.
+    fixes.retain(|(_, fix)| !another_world(pkg, &rpm_version(&restore_epoch(pkg, fix)), None));
     let source_left = fixes.iter().filter(|(name, _)| name == source).count();
     let names_it = fixes.iter().any(|(name, _)| *name == pkg.name);
     // A fix naming a binary of the source's release wins.
@@ -637,10 +648,14 @@ fn product_line(version: &Version) -> &str {
 
 /// Whether a fix was built for another world than the package's: a module
 /// build cannot judge a package outside a module (ADR-0018), a build outside a
-/// module cannot judge a module package, and on a package of a module stream a
-/// fix of another product line belongs to another stream (ADR-0021). Such a fix
-/// neither settles nor shapes the verdict.
-fn another_world(pkg: &PackageRef, fix: &Version) -> bool {
+/// module cannot judge a module package, and on a module package a module fix
+/// must be of its stream. Such a fix neither settles nor shapes the verdict.
+///
+/// On RHEL the stream of a module fix is the one Red Hat's build id belongs to,
+/// and a build no data names cannot judge (ADR-0023). Rocky Linux and
+/// `AlmaLinux` have build ids of their own, for which no source is read: there
+/// a fix of another product line belongs to another stream (ADR-0021).
+fn another_world(pkg: &PackageRef, fix: &Version, builds: Option<&ModuleBuilds>) -> bool {
     if !matches!(
         pkg.ecosystem,
         Ecosystem::Rhel(_) | Ecosystem::Rocky(_) | Ecosystem::Alma(_)
@@ -653,14 +668,17 @@ fn another_world(pkg: &PackageRef, fix: &Version) -> bool {
     let Version::Rpm(installed) = &pkg.version else {
         return is_module_build(evr.to_string().as_str());
     };
-    // The rpm database states the stream; a version typed by hand only has the
-    // marker in its release. A few packages of a module have no marker.
-    let in_module = pkg.module_stream.is_some() || is_module_build(&installed.to_string());
     if !is_module_build(evr.to_string().as_str()) {
-        return in_module;
+        return pkg.in_module();
     }
-    if !in_module {
+    if !pkg.in_module() {
         return true;
+    }
+    if matches!(pkg.ecosystem, Ecosystem::Rhel(_)) {
+        return !matches!(
+            (&pkg.module_stream, builds),
+            (Some(stream), Some(builds)) if builds.built_for(&evr.to_string(), stream)
+        );
     }
     // A module stream pins the product's major version, so another major is
     // another stream's build.
@@ -673,12 +691,18 @@ fn another_world(pkg: &PackageRef, fix: &Version) -> bool {
 /// - No fix named for this package: `querybatch` already matched this version
 ///   against the advisory's ranges, so this is an open issue: affected, with
 ///   nothing to move to.
-/// - Every fix named for it was built for another world, such as another
-///   module stream (ADR-0021): whether the package is affected is unknown. Red
-///   Hat's unfixed entry for its stream still reports it as affected.
+/// - Every fix named for it was built for another world, such as another module
+///   stream, or for a stream nothing tells (ADR-0021, ADR-0023): whether the
+///   package is affected is unknown. Red Hat's unfixed entry for it still
+///   reports it as affected.
 /// - Otherwise: at or above any published fix of its own world is patched,
 ///   otherwise the lowest one is the fix to move to.
-fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<Verdict> {
+fn judge(
+    pkg: &PackageRef,
+    osv: &OsvData,
+    builds: Option<&ModuleBuilds>,
+    cve: &str,
+) -> Option<Verdict> {
     let installed = pkg.advisory_version();
     let parse = |fix: &str| match &pkg.version {
         Version::Rpm(_) => Version::Rpm(
@@ -698,7 +722,7 @@ fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<Verdict> {
     // build as patched.
     let names_it = published
         .iter()
-        .any(|(name, fix)| *name == pkg.name && !another_world(pkg, &parse(fix)));
+        .any(|(name, fix)| *name == pkg.name && !another_world(pkg, &parse(fix), builds));
     let fixes: Vec<Version> = published
         .iter()
         .filter_map(|(name, fix)| {
@@ -715,13 +739,12 @@ fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<Verdict> {
         .collect();
     let mut in_world: Vec<&Version> = Vec::new();
     for fix in &fixes {
-        if !another_world(pkg, fix) {
+        if !another_world(pkg, fix, builds) {
             in_world.push(fix);
         }
     }
     let Some(first) = in_world.first() else {
-        // Every fix belonged to another world: whether the package is
-        // affected is unknown (ADR-0021).
+        // No fix could judge: whether the package is affected is unknown.
         if fixes.is_empty() && own_version {
             // A Rocky Linux subpackage is judged by its source's release,
             // which may say unverified when every source fix is of another
@@ -929,7 +952,12 @@ mod tests {
         // Below and above the other package's fix: affected, nothing to
         // upgrade to, and never settled.
         for version in ["0.6.2-5build1", "2.0.14-1"] {
-            let a = osv_assess(&ubuntu_pkg("zsync", "zsync", version), &osv, &no_vex());
+            let a = osv_assess(
+                &ubuntu_pkg("zsync", "zsync", version),
+                &osv,
+                None,
+                &no_vex(),
+            );
             assert_eq!(a.resolved, [], "{version}");
             assert_eq!(a.findings.len(), 1, "{version}");
             assert_eq!(
@@ -1140,7 +1168,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fix_of_another_stream_cannot_judge_a_module_package() {
+    fn on_a_rebuild_another_product_line_is_another_stream() {
         // The installed build is the newest of its stream (nodejs 22.23.4); the
         // only advisories that match its version are of streams 24 and 26.
         let fix = |major: u32| format!("1:{major}.13.0-0.module+el8.10.0+23888+24fa7806");
@@ -1149,7 +1177,7 @@ mod tests {
                 "id": "RHSA-2099:0004",
                 "upstream": ["CVE-2099-0004"],
                 "affected": fixes.iter().map(|f| serde_json::json!({
-                    "package": {"name": "nodejs", "ecosystem": "Red Hat:enterprise_linux:8::appstream"},
+                    "package": {"name": "nodejs", "ecosystem": "AlmaLinux:8"},
                     "ranges": [{"type": "ECOSYSTEM", "events": [
                         {"introduced": "0"}, {"fixed": f}
                     ]}]
@@ -1157,14 +1185,10 @@ mod tests {
             })
         };
         let osv = |fixes: &[String]| {
-            OsvData::parse_advisory(
-                doc(fixes).to_string().as_bytes(),
-                "Red Hat:enterprise_linux:8::appstream",
-            )
-            .unwrap()
+            OsvData::parse_advisory(doc(fixes).to_string().as_bytes(), "AlmaLinux:8").unwrap()
         };
         let package = |version: &str| PackageRef {
-            ecosystem: Ecosystem::Rhel(8),
+            ecosystem: Ecosystem::Alma(8),
             ..rhel_pkg("nodejs", version)
         };
         let up_to_date = package("1:22.23.4-2.module+el8.10.0+25285+c731a801");
@@ -1174,7 +1198,10 @@ mod tests {
             osv_findings(&up_to_date, &other, &no_vex())[0].verdict,
             Verdict::Unverified
         );
-        assert_eq!(osv_assess(&up_to_date, &other, &no_vex()).resolved, []);
+        assert_eq!(
+            osv_assess(&up_to_date, &other, None, &no_vex()).resolved,
+            []
+        );
         // The same stream's fix applies and settles it.
         let same = osv(&[fix(22)]);
         assert_eq!(osv_findings(&up_to_date, &same, &no_vex()), []);
@@ -1194,6 +1221,82 @@ mod tests {
     }
 
     #[test]
+    fn on_rhel_a_module_fix_judges_by_the_stream_of_its_build() {
+        // `container-tools:rhel8` and `:4.0` ship `podman` of one product line.
+        let builds = amivuln_sources::redhat_oval::UnpatchedIndex::from_reduced(
+            b"module\t100+aa\tcontainer-tools:rhel8\nmodule\t200+bb\tcontainer-tools:4.0\n",
+        )
+        .unwrap();
+        let builds = builds.module_builds();
+        let version =
+            |upstream: &str, build: &str| format!("3:{upstream}-1.module+el8.10.0+{build}");
+        let osv = |fixes: &[String]| {
+            let doc = serde_json::json!({
+                "id": "RHSA-2099:0007",
+                "upstream": ["CVE-2099-0007"],
+                "affected": fixes.iter().map(|f| serde_json::json!({
+                    "package": {"name": "podman", "ecosystem": "Red Hat:enterprise_linux:8::appstream"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [
+                        {"introduced": "0"}, {"fixed": f}
+                    ]}]
+                })).collect::<Vec<_>>()
+            });
+            OsvData::parse_advisory(
+                doc.to_string().as_bytes(),
+                "Red Hat:enterprise_linux:8::appstream",
+            )
+            .unwrap()
+        };
+        let package = |stream: Option<&str>, installed: &str| PackageRef {
+            ecosystem: Ecosystem::Rhel(8),
+            module_stream: stream.map(str::to_owned),
+            ..rhel_pkg("podman", installed)
+        };
+        let installed = version("4.4.1", "50+cc");
+        let rhel8 = package(Some("container-tools:rhel8"), &installed);
+        let verdict = |pkg: &PackageRef, fixes: &[String]| {
+            let a = osv_assess(pkg, &osv(fixes), builds, &no_vex());
+            a.findings
+                .into_iter()
+                .chain(a.resolved)
+                .next()
+                .unwrap()
+                .verdict
+        };
+        let affected = |fix: &str| Verdict::Affected {
+            fixed_in: Some(Version::Rpm(fix.parse().unwrap_or_else(|n| match n {}))),
+        };
+        let own = version("4.9.4", "100+aa");
+        let other = version("4.0.2", "200+bb");
+        // The other stream's lower fix neither settles nor names the update.
+        assert_eq!(
+            verdict(&rhel8, &[other.clone(), own.clone()]),
+            affected(&own)
+        );
+        assert_eq!(
+            verdict(&rhel8, std::slice::from_ref(&other)),
+            Verdict::Unverified
+        );
+        // The own stream's fix settles, whatever its product line.
+        let older_line = version("3.0.1", "100+aa");
+        assert_eq!(verdict(&rhel8, &[older_line]), Verdict::Patched);
+        // A build the data does not name cannot judge, in either direction.
+        for unmapped in [version("4.0.0", "999+dd"), version("9.0.0", "999+dd")] {
+            assert_eq!(verdict(&rhel8, &[unmapped]), Verdict::Unverified);
+        }
+        // Without the stream or the data nothing tells which fix applies.
+        let unnamed = package(None, &installed);
+        assert_eq!(
+            verdict(&unnamed, std::slice::from_ref(&own)),
+            Verdict::Unverified
+        );
+        assert_eq!(
+            osv_findings(&rhel8, &osv(&[own]), &no_vex())[0].verdict,
+            Verdict::Unverified
+        );
+    }
+
+    #[test]
     fn a_module_only_cve_is_unverified_outside_the_module() {
         // The base stream has no fix and Red Hat states nothing for it: 1.2.4
         // dropped the CVE silently.
@@ -1209,7 +1312,7 @@ mod tests {
         });
         let osv = OsvData::parse_advisory(doc.to_string().as_bytes(), "AlmaLinux:8").unwrap();
         let outside = rhel_pkg("perl-Carp", "1.42-396.el8");
-        let assessment = osv_assess(&outside, &osv, &no_vex());
+        let assessment = osv_assess(&outside, &osv, None, &no_vex());
         // The CVE is on the target as unverified, never as clean nor affected.
         assert_eq!(
             assessment
@@ -1583,7 +1686,7 @@ mod tests {
             source_vr: Some(version.into()),
             ..rhel_pkg("nodejs-devel", &format!("1:{version}"))
         };
-        let assessed = osv_assess(&package, &osv, &no_vex());
+        let assessed = osv_assess(&package, &osv, None, &no_vex());
         assert_eq!(assessed.findings, []);
         assert_eq!(assessed.resolved, []);
     }
@@ -1604,7 +1707,7 @@ mod tests {
             source_vr: Some(version.into()),
             ..rhel_pkg("python2-numpy", &format!("1:{version}"))
         };
-        let assessed = osv_assess(&package, &osv, &no_vex());
+        let assessed = osv_assess(&package, &osv, None, &no_vex());
         assert_eq!(assessed.findings, []);
         assert_eq!(assessed.resolved, []);
         // The module `mod_ssl` still takes its source's fix: the same line,
@@ -1693,7 +1796,7 @@ mod tests {
                 "3:12.4.254-1.22.2.0.1.module+el8.10.0+3+cccccccc",
             )
         };
-        let assessed = osv_assess(&package, &osv, &no_vex());
+        let assessed = osv_assess(&package, &osv, None, &no_vex());
         assert_eq!(assessed.findings, []);
         assert_eq!(assessed.resolved, []);
     }
@@ -2022,9 +2125,15 @@ mod tests {
             };
             let outside = osv_findings(&package("1.42-396.el8"), &osv, &no_vex());
             assert_eq!(outside[0].verdict, Verdict::Unverified, "{ecosystem:?}");
-            let older = format!("1.42-1{}", fix.split_once("-439").unwrap().1);
-            let inside = osv_findings(&package(&older), &osv, &no_vex());
-            assert_eq!(inside.len(), 1, "{ecosystem:?} {older}");
+            // A RHEL module fix needs its stream, tested apart.
+            if ecosystem == Ecosystem::Alma(8) {
+                let older = format!("1.42-1{}", fix.split_once("-439").unwrap().1);
+                let inside = osv_findings(&package(&older), &osv, &no_vex());
+                assert!(
+                    matches!(inside[0].verdict, Verdict::Affected { .. }),
+                    "{older}"
+                );
+            }
         }
     }
 
@@ -2060,7 +2169,7 @@ mod tests {
                 package("2:1.22.1-5.module_el9.3.0+1+aaaaaaaa", Some("nginx:1.22")),
                 package("1:1.22.1-5.el9", Some("nginx:1.22")),
             ] {
-                let a = osv_assess(&module, &osv, &no_vex());
+                let a = osv_assess(&module, &osv, None, &no_vex());
                 assert_eq!(a.resolved, [], "{ecosystem:?} {}", module.version);
                 assert_eq!(
                     a.findings[0].verdict,
