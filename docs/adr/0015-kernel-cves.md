@@ -25,3 +25,36 @@ The Linux kernel is the largest source of CVEs (the kernel team assigns CVE ids 
 - Kernel results are only as good as the distribution's statements; a kernel CVE the distribution has not triaged is not visible (as for every package).
 - A kernel built from a git checkout or a vendor kernel with no package has no owner and is listed as unresolved.
 - Volume is not a problem for this design: the findings are the distribution's, a few dozen at a time.
+
+## Amendment (2026-11-28): openSUSE kernels
+
+openSUSE builds each kernel flavor from a source package of its own, a
+`.nosrc.rpm`. amivuln read only `.src.rpm`, so on Tumbleweed it asked OSV about
+`kernel-default`, which Tumbleweed's data never names: a host, a container and a
+Trivy SBOM read an old kernel as clean.
+
+What the data names (OSV and the repositories, 2026-11-28):
+
+- Leap 15.x and 16.x: every flavor's source, `kernel-default` to
+  `kernel-zfcpdump`, besides `kernel-source`. The source rpm's name is enough.
+- Tumbleweed: `kernel-source` (84 advisories) and `kernel-source-longterm` (2),
+  and no flavor. SUSE's OVAL file tests the same names (and
+  `kernel-source-vanilla`).
+
+Decision: on Tumbleweed only, a source package that contains a built kernel is
+asked about as the source of its tree: the flavors `default`, `kvmsmall`,
+`vanilla`, `64kb`, `lpae`, `pae`, `debug`, `zfcpdump` and `syzkaller`,
+`kernel-default-base` and `kernel-obs-build` as `kernel-source`, and
+`kernel-longterm` as `kernel-source-longterm`. This is amivuln's inference, not
+a statement of openSUSE's: it rests on the flavors being built from that source
+at the same version and check-in number. A flavor not in the list is asked
+under its own name.
+
+Limits:
+
+- A build counter lower than the one in the advisory, for the same version,
+  reads as affected. The advisories name the first build (`-1.1`) in all but
+  three old cases.
+- The newest advisory for `kernel-source-longterm` is from March 2026, while
+  the packages move on: a longterm kernel newer than 6.18.16 gets no finding.
+
