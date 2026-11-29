@@ -4237,6 +4237,14 @@ async fn the_cache_keys_of_plain_urls_do_not_change() {
 /// An Ubuntu package matched by a security notice alone, which states no
 /// priority. `record` is how the CVE's own record is answered.
 async fn noticed_ubuntu(record: ResponseTemplate) -> (MockServer, tempfile::TempDir) {
+    noticed_ubuntu_rated(serde_json::json!([]), record).await
+}
+
+/// The same, with `severity` as the notice states it.
+async fn noticed_ubuntu_rated(
+    severity: serde_json::Value,
+    record: ResponseTemplate,
+) -> (MockServer, tempfile::TempDir) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/querybatch"))
@@ -4251,6 +4259,7 @@ async fn noticed_ubuntu(record: ResponseTemplate) -> (MockServer, tempfile::Temp
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "id": "USN-9999-1",
             "upstream": ["CVE-2026-0001"],
+            "severity": severity,
             "affected": [{
                 "package": {"name": "openssl", "ecosystem": "Ubuntu:98.10"},
                 "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0-1"}]}]
@@ -4316,6 +4325,25 @@ async fn a_notice_alone_takes_the_priority_of_the_ubuntu_cve_record() {
         .filter(|r| r.url.path() == "/v1/vulns/UBUNTU-CVE-2026-0001")
         .count();
     assert_eq!(records, 1);
+}
+
+/// A CVSS 4 vector is the last resort: the record is still read, and Ubuntu's
+/// priority wins over it. Without a priority the vector rates the finding, and
+/// a record that cannot be read is still incomplete.
+#[tokio::test(flavor = "multi_thread")]
+async fn ubuntu_priority_wins_over_a_cvss_4_vector() {
+    let vector = serde_json::json!([{"type": "CVSS_V4",
+        "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}]);
+    for (record, code, severity) in [
+        (cve_record(&serde_json::json!({})), 0, "medium"),
+        (ResponseTemplate::new(404), 0, "critical"),
+        (ResponseTemplate::new(500), 2, "critical"),
+    ] {
+        let (_server, home) = noticed_ubuntu_rated(vector.clone(), record).await;
+        let (got, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+        assert_eq!(got, Some(code), "{v}");
+        assert_eq!(v["targets"][0]["findings"][0]["severity"], severity, "{v}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

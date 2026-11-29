@@ -268,11 +268,11 @@ pub(super) async fn fetch_advisories(
     (entries, status, age)
 }
 
-/// Gives the CVEs of Ubuntu packages that no matched advisory rates the
-/// priority of their `UBUNTU-CVE-*` record. A security notice (`USN-*`) states
-/// none, and OSV does not return the CVE's record for a release it has no entry
-/// for. One document per such CVE; one that has no record stays unrated, one
-/// whose record cannot be read fails the source.
+/// Gives the CVEs of Ubuntu packages that no matched advisory rates, other than
+/// by a CVSS 4 vector, the priority of their `UBUNTU-CVE-*` record. A security
+/// notice (`USN-*`) states none, and OSV does not return the CVE's record for a
+/// release it has no entry for. One document per such CVE; one that has no
+/// record keeps what it had, one whose record cannot be read fails the source.
 async fn rate_ubuntu_findings(
     f: &Fetcher<'_>,
     base: &str,
@@ -287,7 +287,7 @@ async fn rate_ubuntu_findings(
         .flat_map(|((_, p), data)| {
             data.ids()
                 .into_iter()
-                .filter(|cve| data.severity_for(cve, p.osv_name()).is_none())
+                .filter(|cve| data.stated_severity_for(cve, p.osv_name()).is_none())
         })
         .collect();
     let mut status = SourceStatus::Ok;

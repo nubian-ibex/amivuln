@@ -133,6 +133,7 @@ dependencies = [
  "amivuln-core",
  "amivuln-version",
  "bzip2-rs",
+ "cvss",
  "quick-xml",
  "reqwest",
  "rustls",
@@ -615,6 +616,12 @@ name = "ct-codecs"
 version = "1.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8fd9f3db6f2cfef61c10613071955154ffdc9e515daebff26de4b54e35038fdd"
+
+[[package]]
+name = "cvss"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11147ff68f855ef1b74c07e9b64489d0967baf41047e82505e13f0a96cf41360"
 
 [[package]]
 name = "darling"

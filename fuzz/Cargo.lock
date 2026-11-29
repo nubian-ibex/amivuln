@@ -64,6 +64,7 @@ dependencies = [
  "amivuln-core",
  "amivuln-version",
  "bzip2-rs",
+ "cvss",
  "quick-xml",
  "reqwest",
  "rustls",
@@ -243,6 +244,12 @@ checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
  "hybrid-array",
 ]
+
+[[package]]
+name = "cvss"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11147ff68f855ef1b74c07e9b64489d0967baf41047e82505e13f0a96cf41360"
 
 [[package]]
 name = "digest"
