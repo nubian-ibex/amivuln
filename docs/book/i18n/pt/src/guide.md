@@ -482,7 +482,9 @@ selecionada à mão (`nginx` mapeia para `f5:nginx`, `curl` para `haxx:curl`); u
 produto que a tabela não cobre é ignorado. A fonte é opcional
 (`sources.nvd.required = false` por padrão), então uma falha não deixa o
 resultado incompleto. A chave de API opcional eleva o limite de taxa de 5 para
-50 requisições por 30 segundos.
+50 requisições por 30 segundos. A chave é enviada somente a
+`services.nvd.nist.gov`: quando `url` indica outro endereço, mesmo um espelho, a
+chave não é enviada, e uma execução com `--flatpak` avisa.
 
 ```toml
 [sources.nvd]

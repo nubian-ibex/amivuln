@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use amivuln_cache::{Cache, Policy as CachePolicy};
 use amivuln_core::VexStatement;
-use amivuln_core::i18n::tr_args;
+use amivuln_core::i18n::{tr, tr_args};
 use amivuln_core::{
     Ecosystem, ExitCode, Finding, PackageRef, SourceId, SourceReport, SourceStatus, TargetReport,
     Unresolved, Verdict, sort_findings,
@@ -24,7 +24,7 @@ use amivuln_sources::arch::ArchTracker;
 use amivuln_sources::epss::EpssScores;
 use amivuln_sources::fedora::{Updateinfo, updateinfo_location};
 use amivuln_sources::fetch::{FetchCtx, FetchError, Fetched, fetch_cached_body};
-use amivuln_sources::http::{HttpClient, HttpConfig, HttpError};
+use amivuln_sources::http::{HttpClient, HttpConfig, HttpError, same_origin};
 use amivuln_sources::kev::Kev;
 use amivuln_sources::osv::OsvData;
 use amivuln_sources::resilience::{BreakerPolicy, RetryPolicy};
@@ -46,7 +46,9 @@ mod unpatched;
 pub(crate) use inputs::{mark_running_kernel, resolve_scope};
 use osv::{MAX_OSV_ADVISORIES, load_osv};
 pub(crate) use resolve::{expand_targets, owners, resolve_all, running_services};
-use sources::{load_and_map_nvd, load_distro, load_enrichment, load_foreign, load_mitigations};
+use sources::{
+    NVD_URL, load_and_map_nvd, load_distro, load_enrichment, load_foreign, load_mitigations,
+};
 
 /// What a scan produced.
 pub(crate) struct Evaluated {
@@ -548,8 +550,8 @@ pub(crate) fn http_config(s: &Settings) -> Result<HttpConfig, String> {
 }
 
 /// A client of its own for the NVD: its answers take seconds, so the timeout is
-/// longer, and the API key, when a file names one, must not reach any other
-/// service.
+/// longer, and the API key, when a file names one, goes to the NVD's address
+/// alone, never to a mirror in `sources.nvd.url` (ADR-0032).
 fn nvd_client(s: &Settings, base: HttpConfig) -> Result<HttpClient, String> {
     let api_key = match &s.config.sources.nvd.api_key_file {
         Some(path) => {
@@ -560,6 +562,7 @@ fn nvd_client(s: &Settings, base: HttpConfig) -> Result<HttpClient, String> {
                 return Err(tr_args("nvd.key_empty", &[("path", path)]));
             }
             Some(amivuln_sources::http::ApiKey {
+                origin: NVD_URL.to_owned(),
                 header: "apiKey".to_owned(),
                 value: key.to_owned(),
             })
@@ -572,6 +575,17 @@ fn nvd_client(s: &Settings, base: HttpConfig) -> Result<HttpClient, String> {
         ..base
     })
     .map_err(|e| e.to_string())
+}
+
+/// Whether a configured NVD key stays behind, because `sources.nvd.url` is not
+/// the NVD's address.
+fn nvd_key_withheld(cfg: &Config) -> bool {
+    let nvd = &cfg.sources.nvd;
+    nvd.api_key_file.is_some()
+        && nvd
+            .url
+            .as_deref()
+            .is_some_and(|url| !same_origin(url, NVD_URL))
 }
 
 /// Sets up the cache, HTTP client and runtime, then runs [`gather`].
@@ -621,6 +635,10 @@ pub(crate) fn evaluate(
         let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &e)]));
         ExitCode::Usage
     })?;
+    // Only the Flatpak lookups send the key.
+    if cli.global.extras.flatpak && !cli.global.quiet && nvd_key_withheld(&s.config) {
+        let _ = writeln!(err, "{}", tr("warning.nvd_key_withheld"));
+    }
     let fetcher = Fetcher {
         http: &http,
         cache: &cache,

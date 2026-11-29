@@ -497,7 +497,9 @@ correspondencia CPE está seleccionada a mano (`nginx` corresponde a
 `f5:nginx`, `curl` a `haxx:curl`); un producto que la tabla no cubre se omite.
 La fuente es opcional (`sources.nvd.required = false` por defecto), así que un
 fallo no hace que el resultado sea incompleto. La clave de API opcional sube el
-límite de tasa de 5 a 50 solicitudes cada 30 segundos.
+límite de tasa de 5 a 50 solicitudes cada 30 segundos. La clave se envía solo a
+`services.nvd.nist.gov`: cuando `url` indica otra dirección, incluso un espejo,
+la clave no se envía, y una ejecución con `--flatpak` lo avisa.
 
 ```toml
 [sources.nvd]

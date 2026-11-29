@@ -20,6 +20,10 @@ verificação de atualização.
   um mirror que sirva outros bytes é rejeitado.
 - O acesso à rede usa apenas HTTPS, com rustls, e no máximo três
   redirecionamentos.
+- Uma requisição que leva um segredo (a chave de API do NVD, o bearer token do
+  webhook, credenciais em uma URL ou as de um proxy do ambiente em uma
+  requisição http simples) não é redirecionada para outro esquema, host ou
+  porta: ela falha.
 
 ## Relatando uma vulnerabilidade
 

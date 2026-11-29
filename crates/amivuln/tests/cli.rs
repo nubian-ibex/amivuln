@@ -2144,6 +2144,112 @@ async fn a_failed_mitigation_lookup_is_reported_not_read_as_none() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+/// The credentials of a proxy named in the environment travel with a plain
+/// http request, so they must not leave with it when a redirect leads away.
+#[tokio::test(flavor = "multi_thread")]
+async fn proxy_credentials_do_not_reach_a_host_a_redirect_leads_to() {
+    let (proxy, direct) = (MockServer::start().await, MockServer::start().await);
+    Mock::given(method("GET"))
+        .and(path("/arch.json"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/one", direct.uri()).as_str()),
+        )
+        .mount(&proxy)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/one"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/two"))
+        .mount(&direct)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/two"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(ARCH_JSON))
+        .mount(&direct)
+        .await;
+    let sb = Sandbox::new(&proxy.uri(), "/unused");
+    let file = sb.path().join("proxied.toml");
+    std::fs::write(
+        &file,
+        "[network]\nallow_insecure_http = true\nretries = 0\n\
+         [sources.distro]\nurl = \"http://source.invalid/arch.json\"\n\
+         [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+    )
+    .unwrap();
+    let through = proxy.uri().replace("http://", "http://user:FAKE@");
+    let mut cmd = sb.cmd_opts(false);
+    cmd.env("HTTP_PROXY", through)
+        .env("NO_PROXY", "127.0.0.1")
+        .arg("--config")
+        .arg(&file);
+    let out = run(cmd, vec!["djvulibre@3.5.28-6", "--distro", "arch"]).await;
+    // The proxy was given its credentials; nothing else was asked.
+    let asked = proxy.received_requests().await.unwrap();
+    assert!(asked[0].headers.contains_key("proxy-authorization"));
+    let reached = direct.received_requests().await.unwrap();
+    assert!(reached.is_empty(), "{reached:?}");
+    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+}
+
+/// The NVD key is for the NVD: a mirror named in the configuration is another
+/// service, and the run says that it is not sent there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_nvd_key_is_not_sent_to_a_mirror() {
+    let mirror = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"totalResults": 0, "vulnerabilities": []})),
+        )
+        .mount(&mirror)
+        .await;
+    let sb = Sandbox::new(&mirror.uri(), "/unused");
+    let system = sb.path().join("system");
+    let branch = system.join("runtime/org.example.Platform/x86_64/1.0");
+    std::fs::create_dir_all(branch.join("c0ffee/files")).unwrap();
+    std::fs::write(
+        branch.join("c0ffee/files/manifest.json"),
+        r#"{"modules":[{"name":"bash.bst","x-cpe":{"vendor":"gnu","product":"bash","version":"5.3"}}]}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("c0ffee", branch.join("active")).unwrap();
+    let key = sb.path().join("key");
+    std::fs::write(&key, "FAKE-nvd-key\n").unwrap();
+    let file = sb.path().join("mirror.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "[network]\nallow_insecure_http = true\n[sources.nvd]\nurl = \"{}\"\n\
+             api_key_file = \"{}\"\n[sources.kev]\nenabled = false\n\
+             [sources.epss]\nenabled = false\n",
+            mirror.uri(),
+            key.display()
+        ),
+    )
+    .unwrap();
+    let scan = |extra: &[&'static str]| {
+        let mut cmd = sb.cmd_opts(false);
+        cmd.env("FLATPAK_SYSTEM_DIR", &system)
+            .env("FLATPAK_USER_DIR", sb.path().join("nobody"))
+            .arg("--config")
+            .arg(&file)
+            .args(["--flatpak", "--distro", "fedora:44", "--no-cache"])
+            .args(extra);
+        cmd
+    };
+    let said =
+        |o: &std::process::Output| format!("{}{}", stdout(o), String::from_utf8_lossy(&o.stderr));
+    let out = run(scan(&[]), Vec::new()).await;
+    let asked = mirror.received_requests().await.unwrap();
+    assert!(!asked.is_empty(), "{}", said(&out));
+    assert!(asked.iter().all(|r| !r.headers.contains_key("apikey")));
+    let warned = String::from_utf8_lossy(&out.stderr);
+    assert!(warned.contains("NVD API key is not sent"), "{warned}");
+    assert!(!said(&out).contains("FAKE"), "{}", said(&out));
+    let quiet = run(scan(&["--quiet"]), Vec::new()).await;
+    assert!(quiet.stderr.is_empty(), "{}", said(&quiet));
+}
+
 /// `--flatpak` reads the runtimes of an installation, asks the NVD for each
 /// component's upstream version, and applies the builder's own statements.
 #[tokio::test(flavor = "multi_thread")]

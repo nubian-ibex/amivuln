@@ -21,6 +21,10 @@ telemetría ni comprobación de actualizaciones.
 - Los metadatos de Fedora se comprueban con el SHA-256 de `repomd.xml`, de modo
   que se rechaza un espejo que sirva otros bytes.
 - El acceso de red usa solo HTTPS, con rustls, y como máximo tres redirecciones.
+- Una solicitud que lleva un secreto (la clave de API del NVD, el token bearer
+  del webhook, credenciales en una URL o las de un proxy del entorno en una
+  solicitud http sin cifrar) no se redirige a otro esquema, host o puerto:
+  falla.
 
 ## Informar de una vulnerabilidad
 
