@@ -464,8 +464,16 @@ fn standing(pkg: &PackageRef, fixes: &[(String, String)]) -> Standing {
 /// Whether OSV, asked about the installed version itself, returns an advisory
 /// with these fixes: it names no fix for the package or its source, or the
 /// version asked is below one. A source of another release than the package is
-/// asked from epoch 0 on (ADR-0018).
+/// asked from epoch 0 on (ADR-0018). What OSV returned for a package asked
+/// about no other version counts as it is.
 fn returned_for_installed(pkg: &PackageRef, fixes: &[(String, String)]) -> bool {
+    let subpackage = pkg
+        .source_name
+        .as_ref()
+        .is_some_and(|source| *source != pkg.name);
+    if !subpackage && rocky_cut_epoch(pkg.ecosystem, &pkg.version.to_string()).is_none() {
+        return true;
+    }
     let own_release = has_source_release(pkg);
     let mut named = false;
     for (name, fix) in fixes {
@@ -1685,7 +1693,7 @@ mod tests {
                     &[("nginx-core", "2:1.20.1-32.el9_9.1")],
                 ],
             );
-            let version = "1.24.0-9.module+el9.9.0+40470+521cb987";
+            let version = "1.24.0-9.el9";
             let package = PackageRef {
                 ecosystem,
                 source_name: Some("nginx".into()),
@@ -1756,6 +1764,25 @@ mod tests {
     }
 
     #[test]
+    fn what_osv_returns_for_the_package_itself_always_counts() {
+        // `perl` is its own source and is asked about its own version: nothing
+        // OSV returned for it is dropped, even a module's fix below it.
+        let osv = advisory(
+            "Rocky Linux:8",
+            &[("perl", "4:5.32.1-473.module+el8.10.0+1616+0d20cc68")],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(8),
+            source_name: Some("perl".into()),
+            ..rhel_pkg("perl", "4:5.40.0-1.el8")
+        };
+        assert_eq!(
+            osv_findings(&package, &osv, &no_vex())[0].verdict,
+            Verdict::Unverified
+        );
+    }
+
+    #[test]
     fn another_module_version_of_another_epoch_is_another_line() {
         // `sisu` 0.3.4 without an epoch is another stream's build than the
         // 0.3.3 of epoch 1, which holds its own advisory's fix.
@@ -1784,9 +1811,12 @@ mod tests {
             source_vr: Some(version.into()),
             ..rhel_pkg(name, &format!("{epoch}:{version}"))
         };
-        // The module nginx has epoch 1 and the base one 2: the base fix is
-        // above it, however the versions compare.
-        let osv = advisory("Rocky Linux:9", &[("nginx", "2:1.20.1-22.el9_6.2")]);
+        // One nginx module has epoch 1 and the other 2: the second's fix is
+        // above the first, however the versions compare.
+        let osv = advisory(
+            "Rocky Linux:9",
+            &[("nginx", "2:1.20.1-22.module+el9.6.0+1+aaaaaaaa")],
+        );
         let module = subpackage(
             "nginx-core",
             "nginx",
@@ -1795,19 +1825,19 @@ mod tests {
         );
         assert_eq!(
             fixed_in(&osv_findings(&module, &osv, &no_vex())),
-            [rpm_version("2:1.20.1-22.el9_6.2")]
+            [rpm_version("2:1.20.1-22.module+el9.6.0+1+aaaaaaaa")]
         );
         // The same beside a later fix naming the binary: the lower one stands.
         let osv = advisories(
             "Rocky Linux:9",
             &[
-                &[("nginx", "2:1.20.1-22.el9_6.2")],
-                &[("nginx-core", "2:1.20.1-24.el9_7.1")],
+                &[("nginx", "2:1.20.1-22.module+el9.6.0+1+aaaaaaaa")],
+                &[("nginx-core", "2:1.20.1-24.module+el9.6.0+1+aaaaaaaa")],
             ],
         );
         assert_eq!(
             fixed_in(&osv_findings(&module, &osv, &no_vex())),
-            [rpm_version("2:1.20.1-22.el9_6.2")]
+            [rpm_version("2:1.20.1-22.module+el9.6.0+1+aaaaaaaa")]
         );
         // `buildah-tests` of an old stream, without the epoch of the new one.
         let osv = advisory(
