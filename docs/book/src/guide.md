@@ -32,6 +32,13 @@ complete. A required source that failed makes the result **incomplete**: the
 output says so loudly and the exit code is 2, so an outage can never look like
 a clean scan.
 
+A distribution release past its support fails its source the same way, with the
+release and the date in the detail, because newer security fixes may be missing
+from the data. The findings are still listed. Upgrade the release; the dates are
+in [Data sources](sources.md#releases-past-their-support). Turning
+`sources.distro.required` or `policy.fail_on_incomplete` off accepts it, and
+accepts a real outage too.
+
 ## Severity
 
 The severity is the one the data states, the distribution's own first:

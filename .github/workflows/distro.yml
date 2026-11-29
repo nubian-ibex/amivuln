@@ -72,7 +72,7 @@ jobs:
           - { image: "archlinux:base", setup: "pacman -Sy --noconfirm jq ca-certificates" }
           - { image: "registry.access.redhat.com/ubi9/ubi:9.6", setup: "dnf install -y -q jq ca-certificates" }
           - { image: "registry.opensuse.org/opensuse/leap:16.0", setup: "zypper --non-interactive install -y jq ca-certificates" }
-          - { image: "alpine:3.20", setup: "apk add --no-cache jq ca-certificates" }
+          - { image: "alpine:3.24", setup: "apk add --no-cache jq ca-certificates" }
           - { image: "ubuntu:24.04", setup: "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y jq ca-certificates" }
           - { image: "debian:stable", setup: "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y jq ca-certificates" }
     container:
@@ -140,7 +140,7 @@ jobs:
           - docker.io/gentoo/stage3:amd64-openrc-20261109
           - debian:stable
           - ubuntu:24.04
-          - alpine:3.20
+          - alpine:3.24
     steps:
       - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with: { egress-policy: audit }

@@ -48,7 +48,7 @@
 
 - 0: finished, nothing at or above `--fail-on`
 - 1: finished, findings at or above `--fail-on`
-- 2: incomplete: a required source was unavailable
+- 2: incomplete: a required source was unavailable or cannot answer completely, for example for a distribution release past its support
 - 3: a target could not be resolved
 - 64: usage or configuration error
 - 70: internal error

@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! End-to-end tests of the real binary against a mock server. No test touches
 //! the network: every source URL points at wiremock through a config file.
+//!
+//! The binary reads the real clock and a release past its support is incomplete
+//! (ADR-0022), so a run whose result matters names a release newer than every
+//! date amivuln has (`fedora:99`, `debian:99`) or one that has already ended.
+//! A test that needs a release with a date passes the clock to the program.
 
 // Test helpers sit outside `#[test]` functions, where the workspace's
 // allow-unwrap-in-tests setting does not reach; unwrapping is the intended
@@ -56,14 +61,14 @@ async fn mount_fedora(server: &MockServer) {
     let name = fixture_name();
     Mock::given(method("GET"))
         .and(path_regex(
-            r"^/updates/43/Everything/[^/]+/repodata/repomd\.xml$",
+            r"^/updates/99/Everything/[^/]+/repodata/repomd\.xml$",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_string(repomd()))
         .mount(server)
         .await;
     Mock::given(method("GET"))
         .and(path_regex(format!(
-            r"^/updates/43/Everything/[^/]+/repodata/{name}$"
+            r"^/updates/99/Everything/[^/]+/repodata/{name}$"
         )))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(UPDATEINFO_ZST))
         .mount(server)
@@ -73,7 +78,7 @@ async fn mount_fedora(server: &MockServer) {
 async fn mount_fedora_with_wrong_checksum(server: &MockServer) {
     Mock::given(method("GET"))
         .and(path_regex(
-            r"^/updates/43/Everything/[^/]+/repodata/repomd\.xml$",
+            r"^/updates/99/Everything/[^/]+/repodata/repomd\.xml$",
         ))
         .respond_with(
             ResponseTemplate::new(200)
@@ -83,7 +88,7 @@ async fn mount_fedora_with_wrong_checksum(server: &MockServer) {
         .await;
     Mock::given(method("GET"))
         .and(path_regex(
-            r"^/updates/43/Everything/[^/]+/repodata/[^/]+-updateinfo\.xml\.zst$",
+            r"^/updates/99/Everything/[^/]+/repodata/[^/]+-updateinfo\.xml\.zst$",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(UPDATEINFO_ZST))
         .mount(server)
@@ -170,7 +175,7 @@ async fn fedora_pending_update_is_reported_as_json_with_exit_zero_by_default() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "json",
         ],
@@ -212,7 +217,7 @@ async fn fail_on_turns_findings_into_exit_one_and_a_fixed_version_is_clean() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--fail-on",
             "high",
             "--color",
@@ -234,7 +239,7 @@ async fn fail_on_turns_findings_into_exit_one_and_a_fixed_version_is_clean() {
         vec![
             "python3-multipart@0:1.3.1-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--fail-on",
             "low",
         ],
@@ -301,7 +306,7 @@ async fn a_failed_required_source_is_incomplete_exit_two_never_a_clean_scan() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "json",
         ],
@@ -314,7 +319,7 @@ async fn a_failed_required_source_is_incomplete_exit_two_never_a_clean_scan() {
 
     let text = run(
         sb.cmd(),
-        vec!["python3-multipart@0:1.3.0-1.fc43", "--distro", "fedora:43"],
+        vec!["python3-multipart@0:1.3.0-1.fc43", "--distro", "fedora:99"],
     )
     .await;
     assert_eq!(text.status.code(), Some(2));
@@ -332,7 +337,7 @@ async fn a_mirror_serving_bytes_that_do_not_match_repomd_is_rejected() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "json",
         ],
@@ -362,7 +367,7 @@ async fn offline_uses_the_cache_and_fails_closed_without_one() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--offline",
         ],
     )
@@ -378,7 +383,7 @@ async fn offline_uses_the_cache_and_fails_closed_without_one() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "json",
         ],
@@ -392,7 +397,7 @@ async fn offline_uses_the_cache_and_fails_closed_without_one() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--offline",
             "-f",
             "json",
@@ -429,7 +434,7 @@ async fn only_package_data_leaves_the_host() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "json",
         ],
@@ -459,36 +464,36 @@ async fn only_package_data_leaves_the_host() {
 async fn bad_input_is_a_usage_or_resolution_error_with_a_clear_message() {
     let sb = Sandbox::new("http://127.0.0.1:9", "/updates");
     let cases: Vec<(Vec<&'static str>, i32, &str)> = vec![
-        (vec!["--distro", "fedora:43"], 64, "no target given"),
+        (vec!["--distro", "fedora:99"], 64, "no target given"),
         (
-            vec!["x", "--distro", "fedora:43", "--format", "xml"],
+            vec!["x", "--distro", "fedora:99", "--format", "xml"],
             64,
             "invalid --format",
         ),
         (
-            vec!["x", "--distro", "fedora:43", "--fail-on", "urgent"],
+            vec!["x", "--distro", "fedora:99", "--fail-on", "urgent"],
             64,
             "invalid --fail-on",
         ),
         (
-            vec!["x", "--distro", "fedora:43", "--fail-on-epss", "2"],
+            vec!["x", "--distro", "fedora:99", "--fail-on-epss", "2"],
             64,
             "between 0.0 and 1.0",
         ),
         (vec!["x", "--distro", "debian"], 64, "unsupported --distro"),
         (vec!["--bogus"], 64, "unexpected argument"),
         (
-            vec!["nginx.service", "--distro", "fedora:43", "--offline"],
+            vec!["nginx.service", "--distro", "fedora:99", "--offline"],
             3,
             "unresolved nginx.service",
         ),
         (
-            vec!["pkg:deb/debian/x@1", "--offline", "--distro", "fedora:43"],
+            vec!["pkg:deb/debian/x@1", "--offline", "--distro", "fedora:99"],
             3,
-            "does not match --distro fedora:43",
+            "does not match --distro fedora:99",
         ),
         (
-            vec!["a b@1", "--distro", "fedora:43", "--offline"],
+            vec!["a b@1", "--distro", "fedora:99", "--offline"],
             3,
             "invalid package name",
         ),
@@ -516,7 +521,9 @@ async fn ignore_file_suppresses_and_an_expired_one_fails_the_run() {
     // A valid entry suppresses the finding: exit 0 with the reason shown.
     let inv_leak: &'static str = Box::leak(inv.display().to_string().into_boxed_str());
     let good = sb.path().join("good.toml");
-    std::fs::write(&good, "ignore_file = \"ignore.toml\"\n").unwrap();
+    // The mock sources too: this configuration replaces the sandbox's.
+    let sources = std::fs::read_to_string(sb.path().join("config.toml")).unwrap();
+    std::fs::write(&good, format!("ignore_file = \"ignore.toml\"\n{sources}")).unwrap();
     std::fs::write(
         sb.path().join("ignore.toml"),
         "[[ignore]]\nid = \"CVE-2026-28356\"\nreason = \"accepted (INFRA-42)\"\nowner = \"sre@example.com\"\nexpires = \"2099-12-31\"\n",
@@ -535,7 +542,7 @@ async fn ignore_file_suppresses_and_an_expired_one_fails_the_run() {
             "--format",
             "detail",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--packages-from",
             inv_leak,
         ],
@@ -562,7 +569,7 @@ async fn ignore_file_suppresses_and_an_expired_one_fails_the_run() {
             "--color",
             "never",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--packages-from",
             inv_leak,
         ],
@@ -598,7 +605,7 @@ async fn sarif_markdown_and_csv_output() {
             "sarif",
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
         ],
     )
     .await;
@@ -615,7 +622,7 @@ async fn sarif_markdown_and_csv_output() {
             "markdown",
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
         ],
     )
     .await;
@@ -634,7 +641,7 @@ async fn sarif_markdown_and_csv_output() {
             "csv",
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
         ],
     )
     .await;
@@ -653,7 +660,7 @@ async fn sarif_markdown_and_csv_output() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "prometheus",
         ],
@@ -681,7 +688,7 @@ async fn messages_follow_the_locale_and_machine_formats_do_not() {
     mount_enrichment(&server).await;
     let sb = Sandbox::new(&server.uri(), "/updates");
     let target = "python3-multipart@0:1.3.0-1.fc43";
-    let ask = |format: &'static str| vec!["-f", format, target, "--distro", "fedora:43"];
+    let ask = |format: &'static str| vec!["-f", format, target, "--distro", "fedora:99"];
 
     let mut portuguese = sb.cmd();
     portuguese.env("LC_ALL", "pt_BR.UTF-8");
@@ -741,7 +748,7 @@ async fn messages_follow_the_locale_and_machine_formats_do_not() {
             "--packages-from",
             "/nonexistent/list.txt",
             "--distro",
-            "fedora:43",
+            "fedora:99",
         ],
     )
     .await;
@@ -803,7 +810,7 @@ async fn cyclonedx_and_openvex_state_what_the_distribution_says() {
     mount_enrichment(&server).await;
     let sb = Sandbox::new(&server.uri(), "/updates");
     let args =
-        |format: &'static str, pkg: &'static str| vec!["-f", format, pkg, "--distro", "fedora:43"];
+        |format: &'static str, pkg: &'static str| vec!["-f", format, pkg, "--distro", "fedora:99"];
 
     // 1.3.0 is below the fix: affected, with the update to move to.
     let bom = run(
@@ -884,7 +891,7 @@ async fn vex_not_affected_statement_overrides_the_verdict() {
             "json",
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
         ],
     )
     .await;
@@ -908,7 +915,7 @@ async fn vex_not_affected_statement_overrides_the_verdict() {
             "high",
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
         ],
     )
     .await;
@@ -941,7 +948,7 @@ async fn baseline_only_new_findings_violate_the_policy() {
             "--fail-on",
             "high",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--packages-from",
             inv_leak,
         ],
@@ -971,7 +978,7 @@ async fn baseline_only_new_findings_violate_the_policy() {
             "--color",
             "never",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--packages-from",
             inv_leak,
         ],
@@ -1095,7 +1102,7 @@ async fn pending_ranks_updates_from_an_inventory() {
             "json",
             "pending",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--packages-from",
             inv,
         ],
@@ -1133,7 +1140,7 @@ async fn cve_reports_affected_known_and_unknown() {
             "cve",
             "CVE-2026-28356",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--packages-from",
             inv,
         ],
@@ -1155,7 +1162,7 @@ async fn cve_reports_affected_known_and_unknown() {
             "cve",
             "CVE-2026-99999",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--packages-from",
             inv,
         ],
@@ -1176,7 +1183,7 @@ async fn check_accepts_an_inventory_and_scores_it_and_bad_input_is_rejected() {
         sb.cmd(),
         vec![
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--packages-from",
             inv,
             "-f",
@@ -1189,17 +1196,17 @@ async fn check_accepts_an_inventory_and_scores_it_and_bad_input_is_rejected() {
     assert_eq!(v["targets"].as_array().unwrap().len(), 3);
     assert!(v["score"]["grade"].is_string());
 
-    let bad = run(sb.cmd(), vec!["cve", "CVE-12", "--distro", "fedora:43"]).await;
+    let bad = run(sb.cmd(), vec!["cve", "CVE-12", "--distro", "fedora:99"]).await;
     assert_eq!(bad.status.code(), Some(64));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("not a CVE id"));
-    let none = run(sb.cmd(), vec!["cve", "--distro", "fedora:43"]).await;
+    let none = run(sb.cmd(), vec!["cve", "--distro", "fedora:99"]).await;
     assert_eq!(none.status.code(), Some(64));
     let missing = run(
         sb.cmd(),
         vec![
             "pending",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--packages-from",
             "/nonexistent/inv.txt",
         ],
@@ -1241,7 +1248,7 @@ async fn exit_code_precedence_is_unresolved_over_violation_over_success() {
     mount_fedora(&server).await;
     mount_enrichment(&server).await;
     let sb = Sandbox::new(&server.uri(), "/updates");
-    let common = ["--distro", "fedora:43", "-f", "json"];
+    let common = ["--distro", "fedora:99", "-f", "json"];
     let affected = "python3-multipart@0:1.3.0-1.fc43";
 
     // 0: findings below the (absent) threshold, 1: a violation.
@@ -1295,7 +1302,7 @@ async fn output_writes_atomically_and_keeps_the_old_file_on_a_usage_error() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "prometheus",
             "--output",
@@ -1320,7 +1327,7 @@ async fn output_writes_atomically_and_keeps_the_old_file_on_a_usage_error() {
             "-f",
             "bogus",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--output",
             file_arg,
         ],
@@ -1344,7 +1351,7 @@ async fn a_missing_ca_file_is_a_usage_error() {
             cfg_arg,
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
         ],
     )
     .await;
@@ -1361,7 +1368,7 @@ async fn mcp_serves_a_check_over_stdio() {
     let input = [
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"check_target","arguments":{"targets":["python3-multipart@0:1.3.0-1.fc43"],"distro":"fedora:43"}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"check_target","arguments":{"targets":["python3-multipart@0:1.3.0-1.fc43"],"distro":"fedora:99"}}}"#,
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"check_target","arguments":{"targets":["--output=/tmp/x"]}}}"#,
     ]
     .join("\n");
@@ -1417,7 +1424,7 @@ async fn sbom_input_checks_os_packages_and_lists_the_rest() {
             "--sbom",
             sbom_arg,
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "json",
             "--fail-on",
@@ -1451,7 +1458,7 @@ async fn sbom_input_checks_os_packages_and_lists_the_rest() {
     let junk = sb.path().join("junk.json");
     std::fs::write(&junk, r#"{"bomFormat":"SPDX"}"#).unwrap();
     let junk_arg: &'static str = Box::leak(junk.display().to_string().into_boxed_str());
-    let bad = run(sb.cmd(), vec!["--sbom", junk_arg, "--distro", "fedora:43"]).await;
+    let bad = run(sb.cmd(), vec!["--sbom", junk_arg, "--distro", "fedora:99"]).await;
     assert_eq!(bad.status.code(), Some(64));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("not a CycloneDX"));
 }
@@ -1496,7 +1503,7 @@ async fn the_webhook_uses_the_network_settings_of_the_scan() {
             cfg_arg,
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--fail-on",
             "high",
         ],
@@ -1545,7 +1552,7 @@ async fn a_policy_violation_posts_a_webhook_summary() {
             cfg_arg,
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--fail-on",
             "high",
         ],
@@ -1574,7 +1581,7 @@ async fn a_policy_violation_posts_a_webhook_summary() {
             other_arg,
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--fail-on",
             "high",
         ],
@@ -1612,7 +1619,7 @@ async fn a_broken_webhook_warns_and_keeps_the_exit_code() {
             cfg_arg,
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "--fail-on",
             "high",
         ],
@@ -1686,7 +1693,7 @@ async fn osv_advisories_stay_with_the_package_they_were_found_for() {
             "--packages-from",
             inv_arg,
             "--distro",
-            "debian:12",
+            "debian:99",
             "-f",
             "json",
         ])
@@ -2035,7 +2042,7 @@ async fn mitigations_come_from_red_hat_only_when_asked_for() {
             format,
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
         ];
         args.extend(extra);
         run(sb.cmd_opts(false), args)
@@ -2121,7 +2128,7 @@ async fn a_failed_mitigation_lookup_is_reported_not_read_as_none() {
             "json",
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
         ],
     )
     .await;
@@ -2343,7 +2350,7 @@ async fn explain_says_why_a_finding_is_reported() {
             format,
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
         ];
         args.extend(extra);
         run(cmd, args)
@@ -2449,7 +2456,7 @@ async fn the_offline_database_answers_when_the_network_is_gone() {
             "--packages-from",
             inv_arg,
             "--distro",
-            "debian:12",
+            "debian:99",
             "-f",
             "json",
         ])
@@ -2507,7 +2514,7 @@ async fn the_offline_database_answers_when_the_network_is_gone() {
             "--packages-from",
             inv_arg,
             "--distro",
-            "debian:12",
+            "debian:99",
             "--offline",
             "-f",
             "json",
@@ -2559,7 +2566,7 @@ async fn optional_sources_failing_alone_stay_complete() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "json",
             "--fail-on",
@@ -2619,7 +2626,7 @@ async fn a_file_no_package_owns_is_identified_by_its_package_note() {
     let elf_arg: &'static str = Box::leak(elf.display().to_string().into_boxed_str());
     let out = run(
         sb.cmd(),
-        vec![elf_arg, "--distro", "fedora:43", "-f", "json"],
+        vec![elf_arg, "--distro", "fedora:99", "-f", "json"],
     )
     .await;
     assert_eq!(
@@ -2637,7 +2644,7 @@ async fn a_file_no_package_owns_is_identified_by_its_package_note() {
     // A note for another packaging system is refused, not guessed.
     let wrong = run(
         sb.cmd(),
-        vec![elf_arg, "--distro", "debian:12", "-f", "json"],
+        vec![elf_arg, "--distro", "debian:99", "-f", "json"],
     )
     .await;
     assert_eq!(wrong.status.code(), Some(3));
@@ -2726,7 +2733,7 @@ async fn unowned_binaries_are_judged_by_their_embedded_go_and_rust_dependencies(
                 cfg_arg,
                 bin_arg,
                 "--distro",
-                "fedora:43",
+                "fedora:99",
                 "-f",
                 "json",
             ],
@@ -2780,7 +2787,7 @@ async fn pid_checks_a_running_executable_and_names_a_missing_process() {
     // A process that cannot exist: the failure names it instead of guessing.
     let gone = run(
         sb.cmd(),
-        vec!["--pid", "4294967295", "--distro", "fedora:43", "-f", "json"],
+        vec!["--pid", "4294967295", "--distro", "fedora:99", "-f", "json"],
     )
     .await;
     assert_eq!(gone.status.code(), Some(3));
@@ -2795,7 +2802,7 @@ async fn pid_checks_a_running_executable_and_names_a_missing_process() {
     let me: &'static str = Box::leak(std::process::id().to_string().into_boxed_str());
     let own = run(
         sb.cmd(),
-        vec!["--pid", me, "--distro", "fedora:43", "-f", "json"],
+        vec!["--pid", me, "--distro", "fedora:99", "-f", "json"],
     )
     .await;
     // The test binary carries version banners (SQLite, etc), so the string
@@ -2837,7 +2844,7 @@ async fn failover_tries_the_mirrors_after_a_failed_primary() {
             cfg_arg,
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "json",
         ],
@@ -2863,7 +2870,7 @@ async fn retries_run_out_before_the_mirror_is_abandoned() {
         vec![
             "python3-multipart@0:1.3.0-1.fc43",
             "--distro",
-            "fedora:43",
+            "fedora:99",
             "-f",
             "json",
         ],
@@ -2998,7 +3005,7 @@ async fn debian_osv(severity: serde_json::Value) -> (MockServer, tempfile::TempD
             "upstream": ["CVE-2026-0001"],
             "severity": severity,
             "affected": [{
-                "package": {"name": "openssl", "ecosystem": "Debian:12"},
+                "package": {"name": "openssl", "ecosystem": "Debian:99"},
                 "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
                 "ecosystem_specific": {"urgency": "not yet assigned"}
             }]
@@ -3028,7 +3035,7 @@ async fn fail_on_high(home: &tempfile::TempDir) -> std::process::Output {
         .arg(home.path().join("cfg.toml"))
         .args([
             "--distro",
-            "debian:12",
+            "debian:99",
             "openssl@0.0.1-1",
             "--fail-on",
             "high",
@@ -3080,7 +3087,7 @@ async fn check_into_a_closed_pipe(extra: &[&str]) -> (Option<i32>, String) {
                 {"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}
             ],
             "affected": [{
-                "package": {"name": "openssl", "ecosystem": "Debian:12"},
+                "package": {"name": "openssl", "ecosystem": "Debian:99"},
                 "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]
             }]
         })))
@@ -3094,7 +3101,7 @@ async fn check_into_a_closed_pipe(extra: &[&str]) -> (Option<i32>, String) {
         .env("PATH", "/nonexistent")
         .arg("--config")
         .arg(home.path().join("cfg.toml"))
-        .args(["--distro", "debian:12", "openssl@0.0.1-1", "-f", "json"])
+        .args(["--distro", "debian:99", "openssl@0.0.1-1", "-f", "json"])
         .args(extra)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -3193,17 +3200,83 @@ async fn rhel10_osv() -> (MockServer, tempfile::TempDir) {
     (server, home)
 }
 
+/// [`ask_ubuntu`] with a given clock: the program runs in this process.
+async fn ask_at(
+    home: &tempfile::TempDir,
+    now: i64,
+    release: &str,
+    target: &str,
+) -> (i32, serde_json::Value) {
+    let config = home.path().join("cfg.toml").display().to_string();
+    let args: Vec<String> = [
+        "amivuln", "--config", &config, "--distro", release, target, "-f", "json",
+    ]
+    .map(str::to_owned)
+    .into();
+    let env = amivuln::app::Env {
+        cwd: home.path().to_owned(),
+        home: Some(home.path().to_owned()),
+        xdg_config_home: None,
+        xdg_cache_home: Some(home.path().join("cache")),
+        xdg_data_home: None,
+        os_release: None,
+        no_color: true,
+        stdout_is_tty: false,
+        now,
+    };
+    let (code, out) = tokio::task::spawn_blocking(move || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = amivuln::app::run(&args, &env, &mut out, &mut err);
+        (code, out)
+    })
+    .await
+    .unwrap();
+    (code as i32, serde_json::from_slice(&out).unwrap())
+}
+
+/// 2026-11-28, while every release these tests date is supported.
+const SUPPORTED_DAY: i64 = 1_795_824_000;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rhel_10_host_is_judged_by_its_minor_release() {
     let (_server, home) = rhel10_osv().await;
     // Above the 10.1 fix and below the 10.2 one: vulnerable on 10.2.
-    let (code, v) = ask_ubuntu(&home, "rhel:10.2", "openssl@1:3.5.5-2.el10_2").await;
-    assert_eq!(code, Some(0), "{v}");
+    let (code, v) = ask_at(
+        &home,
+        SUPPORTED_DAY,
+        "rhel:10.2",
+        "openssl@1:3.5.5-2.el10_2",
+    )
+    .await;
+    assert_eq!(code, 0, "{v}");
     assert_eq!(v["complete"], true, "{v}");
     assert_eq!(v["host"]["os_version"], "10.2");
     let status = &v["targets"][0]["findings"][0]["distro_status"];
     assert_eq!(status["state"], "affected", "{v}");
     assert_eq!(status["fixed_in"], "1:3.5.5-3.el10_2", "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_past_its_support_keeps_findings_and_exits_two() {
+    let (_server, home) = rhel10_osv().await;
+    // 2035-06-01, the day after RHEL 10's maintenance support ends.
+    let (code, v) = ask_at(
+        &home,
+        2_064_268_800,
+        "rhel:10.2",
+        "openssl@1:3.5.5-2.el10_2",
+    )
+    .await;
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["id"], "CVE-2026-0001", "{v}");
+    assert!(
+        v["sources"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("Red Hat Enterprise Linux 10.2 is past its support (last day 2035-05-31)"),
+        "{v}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

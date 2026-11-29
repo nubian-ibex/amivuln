@@ -26,7 +26,8 @@ pub use prometheus::render_prometheus;
 pub use sanitize::sanitize_terminal;
 pub use sbom::{render_cyclonedx, render_openvex};
 pub use text::{
-    RenderOptions, render_cve, render_detail, render_pending, render_restart, render_summary,
+    RenderOptions, ecosystem_label, render_cve, render_detail, render_pending, render_restart,
+    render_summary,
 };
 
 /// Output format selected with `--format`.

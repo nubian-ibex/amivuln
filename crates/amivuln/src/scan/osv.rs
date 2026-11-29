@@ -465,20 +465,16 @@ fn probe_version(eco: Ecosystem) -> &'static str {
 /// Fails the source for a distribution release whose answer cannot be trusted
 /// as complete.
 ///
-/// An Ubuntu interim release past its support gets no new advisories, and OSV
-/// keeps only leftovers for it. For any other release OSV answers "nothing"
-/// both for a clean package and for a release it holds no data for, so when no
-/// package of a release got an advisory, one more question tells the two apart.
-/// Neither case may read as clean.
+/// OSV answers "nothing" both for a clean package and for a release it holds no
+/// data for, so when no package of a release got an advisory, one more question
+/// tells the two apart. Releases past their support are judged apart, in
+/// `support`.
 async fn distro_coverage(
     f: &Fetcher<'_>,
     base: &str,
     packages: &[(String, PackageRef)],
     asked: &[(String, Vec<String>)],
 ) -> SourceStatus {
-    let today = jiff::Timestamp::from_second(f.now)
-        .map(|t| jiff::tz::TimeZone::UTC.to_datetime(t).date())
-        .unwrap_or_default();
     let mut status = SourceStatus::Ok;
     let mut silent = std::collections::BTreeMap::new();
     for (_, pkg) in packages {
@@ -486,16 +482,7 @@ async fn distro_coverage(
             continue;
         }
         let ecosystems = pkg.ecosystem.osv_ecosystems();
-        let Some(first) = ecosystems.first().cloned() else {
-            continue;
-        };
-        if pkg
-            .ecosystem
-            .interim_support_ended(today.year(), today.month())
-        {
-            status = SourceStatus::Failed(format!(
-                "{first} is past its support and gets no new advisories, so the result is not complete"
-            ));
+        if ecosystems.is_empty() {
             continue;
         }
         // A subpackage's source is only comparable with its release (ADR-0018).

@@ -14,6 +14,13 @@ negative* issue if the data does have the record.
 was no cached copy within `stale_max_age`. Retry, check the network, or use a
 mirror with `sources.distro.url`. The exit code is 2 on purpose.
 
+**The result says a release is past its support.** Its distributor no longer
+publishes security data for it, so the findings are a lower bound and the result
+is incomplete (exit 2), also for a container or a package list of that release.
+Upgrade to a supported release. Extended support (Debian ELTS, Ubuntu Pro, Red
+Hat ELS) is not read, so a system that has it reads the same way. If the date is
+wrong, for example because Fedora moved it, update amivuln or open an issue.
+
 **Why is a package "unverified"?** The distribution has no statement about it.
 It is listed apart and does not fail a build unless you pass `--strict`.
 
