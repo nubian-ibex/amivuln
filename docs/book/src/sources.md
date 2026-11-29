@@ -79,7 +79,9 @@ How a target is identified, and what the data can and cannot show:
   `rpm`, and containers work. Data: OSV, keyed by the *source* package (the
   library `libopenssl3` is built from `openssl-3`): amivuln reads the source
   name from the rpm database or an SBOM, and a package list has to give the
-  source package's name (see the Using page). Only the security updates (`SUSE-SU`, `openSUSE-SU`) count,
+  source package's name (see the Using page). A `.nosrc.rpm` source, which
+  openSUSE builds its kernels and Chromium from, names the source as any
+  other. Only the security updates (`SUSE-SU`, `openSUSE-SU`) count,
   and only CVEs that shipped a fix are visible. SUSE Linux Enterprise has its
   own data and is not read yet.
 - **Gentoo.** The host is read from `/var/db/pkg` (nothing is run), and

@@ -192,9 +192,16 @@ fn parse_line(line: &str, ecosystem: Ecosystem) -> Result<PackageRef, ResolveErr
     })
 }
 
+/// A source rpm's file name without its suffix. A `NoSource` rpm, which leaves
+/// some sources out, is a source rpm too.
+fn source_stem(srpm: &str) -> Option<&str> {
+    srpm.strip_suffix(".src.rpm")
+        .or_else(|| srpm.strip_suffix(".nosrc.rpm"))
+}
+
 /// `bash-5.3.9-3.fc44.src.rpm` gives `bash`.
 pub(crate) fn source_name(srpm: &str) -> Option<String> {
-    let base = srpm.strip_suffix(".src.rpm")?;
+    let base = source_stem(srpm)?;
     let without_release = base.rsplit_once('-')?.0;
     let name = without_release.rsplit_once('-')?.0;
     (!name.is_empty()).then(|| name.to_owned())
@@ -202,7 +209,7 @@ pub(crate) fn source_name(srpm: &str) -> Option<String> {
 
 /// `bash-5.3.9-3.fc44.src.rpm` gives `5.3.9-3.fc44`.
 pub(crate) fn source_release(srpm: &str) -> Option<String> {
-    let base = srpm.strip_suffix(".src.rpm")?;
+    let base = source_stem(srpm)?;
     let (rest, release) = base.rsplit_once('-')?;
     let (_, version) = rest.rsplit_once('-')?;
     Some(format!("{version}-{release}"))
@@ -413,5 +420,20 @@ mod tests {
             Some("python-foo-bar")
         );
         assert_eq!(source_name("(none)"), None);
+    }
+
+    /// openSUSE builds its kernels and a few other packages from `NoSource`
+    /// rpms: the source rpm leaves some tarballs out and says so in its name.
+    #[test]
+    fn a_nosrc_rpm_names_the_source_too() {
+        let line = "(none)\tkernel-default-devel\t6.4.0\t150600.21.3\tx86_64\t\
+                    kernel-default-6.4.0-150600.21.3.nosrc.rpm";
+        let p = parse_line(line, Ecosystem::Opensuse(1506)).unwrap();
+        assert_eq!(p.source_name.as_deref(), Some("kernel-default"));
+        assert_eq!(p.source_vr, None);
+        assert_eq!(
+            source_release("dtb-aarch64-6.4.0-150600.21.1.nosrc.rpm").as_deref(),
+            Some("6.4.0-150600.21.1")
+        );
     }
 }
