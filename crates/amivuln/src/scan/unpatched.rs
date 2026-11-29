@@ -349,6 +349,41 @@ mod tests {
     }
 
     #[test]
+    fn a_satisfied_source_advisory_does_not_hide_the_unfixed_entry() {
+        // Only the question for the source returns it, so the subpackage has no
+        // answer for the CVE, as the source package has none: Red Hat's entry
+        // is shown on both.
+        let advisory = serde_json::json!({
+            "id": "RLSA-2099:0001",
+            "upstream": ["CVE-2024-0001"],
+            "affected": [{
+                "package": {"name": "openssl", "ecosystem": "Rocky Linux:9"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [
+                    {"introduced": "0"}, {"fixed": "1:1-1.el9"}
+                ]}]
+            }]
+        });
+        let osv = amivuln_sources::osv::OsvData::parse_advisory(
+            advisory.to_string().as_bytes(),
+            "Rocky Linux:9",
+        )
+        .unwrap();
+        let mut report = target("openssl-libs", Ecosystem::Rocky(9), Vec::new());
+        report.package.source_name = Some("openssl".into());
+        report.package.source_vr = Some("2-1.el9".into());
+        report.package.version = Version::Rpm("1:2-1.el9".parse().unwrap());
+        let assessed = crate::pipeline::osv_assess(&report.package, &osv, &[]);
+        report.findings = assessed.findings;
+        report.resolved = assessed.resolved;
+        let mut reports = vec![report];
+        add_unpatched(&mut reports, 9, &index(), &[]);
+        let f = &reports[0].findings;
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].verdict, Verdict::Affected { fixed_in: None });
+        assert_eq!(reports[0].resolved, []);
+    }
+
+    #[test]
     fn a_cve_settled_for_the_package_is_not_added_again() {
         let settled = Finding::new("CVE-2024-0001", Severity::High, Verdict::Patched);
         let mut report = target("openssl", Ecosystem::Rhel(9), Vec::new());

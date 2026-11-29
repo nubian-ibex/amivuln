@@ -3308,6 +3308,23 @@ async fn a_rocky_package_without_its_source_is_never_complete() {
     assert_eq!(code, Some(2), "{v}");
     assert_eq!(v["complete"], false, "{v}");
     assert!(v.to_string().contains("source package"), "{v}");
+    // A source named without its release cannot be compared either.
+    let (code, v) = ask_ubuntu(
+        &home,
+        "rocky:9",
+        "pkg:rpm/rocky/openssl-libs@3.0.7-1.el9?epoch=1&upstream=openssl",
+    )
+    .await;
+    assert_eq!(code, Some(2), "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+    let (code, v) = ask_ubuntu(
+        &home,
+        "rocky:9",
+        "pkg:rpm/rocky/openssl-libs@3.0.7-1.el9?epoch=1&upstream=openssl-3.0.7-1.el9.src.rpm",
+    )
+    .await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
 }
 
 /// Debian, Ubuntu, Alpine and openSUSE file advisories by source package: a

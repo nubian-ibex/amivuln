@@ -77,6 +77,14 @@ fn make(ecosystem: Ecosystem, name: &str, version: &str, arch: Option<String>) -
     }
 }
 
+/// Whether the source's release is kept even when it equals the package's: a
+/// Rocky Linux subpackage may have an epoch its source has not, or the other
+/// way round (`perl-doc` and `perl`, `mod_ssl` and `httpd`), so a fix filed
+/// under the source is compared without epochs (ADR-0018).
+pub(crate) fn needs_source_release(ecosystem: Ecosystem, name: &str, source: &str) -> bool {
+    matches!(ecosystem, Ecosystem::Rocky(_)) && name != source
+}
+
 /// Records the source package an input names for `package`, and its version
 /// when it has one of its own (on rpm its version-release). A value no package
 /// manager would accept is left out, so the source stays unknown.
@@ -103,8 +111,9 @@ pub fn set_source(package: &mut PackageRef, name: &str, release: Option<&str>) {
     if is_rpm(package.ecosystem) {
         let binary = package.version.to_string();
         let binary = binary.split_once(':').map_or(binary.as_str(), |(_, vr)| vr);
+        let needed = needs_source_release(package.ecosystem, &package.name, name);
         package.source_vr = release
-            .filter(|vr| *vr != binary && valid_version(vr))
+            .filter(|vr| (needed || *vr != binary) && valid_version(vr))
             .map(str::to_owned);
     }
 }
@@ -628,8 +637,15 @@ mod tests {
                 "pkg:rpm/rocky/openssl-libs@3.0.7-24.el9?epoch=1&upstream=openssl-3.0.7-24.el9.src.rpm",
                 Ecosystem::Rocky(9)
             ),
-            (named("openssl"), None)
+            (named("openssl"), named("3.0.7-24.el9"))
         );
+        // The source package itself, and a source named without its release.
+        for purl in [
+            "pkg:rpm/rocky/openssl@3.0.7-24.el9?epoch=1&upstream=openssl-3.0.7-24.el9.src.rpm",
+            "pkg:rpm/rocky/openssl-libs@3.0.7-24.el9?epoch=1&upstream=openssl",
+        ] {
+            assert_eq!(source(purl, Ecosystem::Rocky(9)), (named("openssl"), None));
+        }
         // Nothing a package manager would accept: the source stays unknown.
         assert_eq!(
             source(
