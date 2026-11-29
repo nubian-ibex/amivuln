@@ -282,9 +282,10 @@ pub struct PackageRef {
     pub name: String,
     /// Source package name, when it differs (advisories often use it).
     pub source_name: Option<String>,
-    /// The source package's version, kept when it differs from the binary's:
-    /// its version-release on rpm, where a fix filed under the source name
-    /// compares against it, and its whole version on Debian and Ubuntu.
+    /// The source package's version, kept when it differs from the binary's,
+    /// and for every Rocky Linux subpackage: its version-release on rpm, where
+    /// a fix filed under the source name compares against it, and its whole
+    /// version on Debian and Ubuntu.
     pub source_vr: Option<String>,
     /// The module stream an rpm package was installed from, as `nodejs:22`,
     /// when the input states it.

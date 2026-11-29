@@ -41,6 +41,7 @@ mod inputs;
 mod osv;
 mod resolve;
 mod sources;
+mod support;
 mod unpatched;
 
 pub(crate) use inputs::{mark_running_kernel, resolve_scope};
@@ -485,6 +486,7 @@ async fn gather(
         sources.push(r);
         d
     };
+    support::fail_ended_releases(&mut sources, resolved, fetcher.now);
     let known: Vec<String> = probe
         .iter()
         .filter(|c| {
@@ -1190,6 +1192,266 @@ mod tests {
             [(SourceId::FedoraUpdateinfo, &SourceStatus::Ok)],
             "{statuses:?}"
         );
+    }
+
+    /// Midnight UTC of a day, as the clock the sources are given.
+    fn at(year: i16, month: i8, day: i8) -> i64 {
+        jiff::tz::TimeZone::UTC
+            .to_timestamp(jiff::civil::date(year, month, day).at(0, 0, 0, 0))
+            .unwrap()
+            .as_second()
+    }
+
+    /// An OSV holding one open advisory of openssl in each of `releases`, and
+    /// Fedora 43's updates, on one server.
+    async fn dated_sources(releases: &[&str]) -> (wiremock::MockServer, Config) {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write as _;
+        use wiremock::matchers::{method, path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|req: &wiremock::Request| {
+                let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                let results: Vec<_> = asked["queries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|_| serde_json::json!({"vulns": [{"id": "RHSA-2026:0001"}]}))
+                    .collect();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "results": results }))
+            })
+            .mount(&server)
+            .await;
+        let affected: Vec<_> = releases
+            .iter()
+            .map(|ecosystem| {
+                serde_json::json!({
+                    "package": {"name": "openssl", "ecosystem": ecosystem},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]
+                })
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/v1/vulns/RHSA-2026:0001"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "RHSA-2026:0001", "upstream": ["CVE-2026-0001"], "affected": affected
+            })))
+            .mount(&server)
+            .await;
+        let blob: &[u8] = include_bytes!(
+            "../../../../tests/fixtures/http/fedora-updateinfo/2026-11-07/updateinfo.xml.zst"
+        );
+        let sum = Sha256::digest(blob)
+            .iter()
+            .fold(String::new(), |mut hex, b| {
+                let _ = write!(hex, "{b:02x}");
+                hex
+            });
+        Mock::given(path_regex("^/43/Everything/[^/]+/repodata/repomd\\.xml$"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"<repomd><data type="updateinfo"><checksum type="sha256">{sum}</checksum><location href="repodata/x-updateinfo.xml.zst"/></data></repomd>"#
+            )))
+            .mount(&server)
+            .await;
+        Mock::given(path_regex(
+            "^/43/Everything/[^/]+/repodata/x-updateinfo\\.xml\\.zst$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(blob))
+        .mount(&server)
+        .await;
+        let mut cfg = Config::default();
+        cfg.sources.osv.url = Some(server.uri());
+        cfg.sources.distro.url = Some(server.uri());
+        cfg.sources.kev.enabled = false;
+        cfg.sources.epss.enabled = false;
+        (server, cfg)
+    }
+
+    async fn gather_at(
+        cfg: &Config,
+        now: i64,
+        host: Ecosystem,
+        resolved: &[(String, PackageRef)],
+    ) -> Evaluated {
+        let http = HttpClient::new(HttpConfig {
+            allow_insecure: true,
+            retry: RetryPolicy {
+                retries: 0,
+                ..RetryPolicy::default()
+            },
+            ..HttpConfig::default()
+        })
+        .unwrap();
+        let cache = amivuln_cache::Cache::in_memory().unwrap();
+        let fetcher = Fetcher {
+            http: &http,
+            cache: &cache,
+            now,
+            policy: amivuln_cache::Policy {
+                ttl: 1,
+                stale_max_age: 1,
+            },
+            offline: false,
+            offline_db: None,
+            nvd_http: None,
+        };
+        gather(&fetcher, cfg, host, resolved, &[], &[]).await
+    }
+
+    fn openssl(eco: Ecosystem, version: &str) -> (String, PackageRef) {
+        ("c".to_owned(), pkg(eco, "openssl", version, "deb"))
+    }
+
+    fn detail_of(ev: &Evaluated, source: SourceId) -> String {
+        let found: Vec<_> = ev.sources.iter().filter(|s| s.source == source).collect();
+        assert_eq!(found.len(), 1, "{source:?}: {:?}", ev.sources);
+        match &found[0].status {
+            SourceStatus::Failed(why) => why.clone(),
+            other => other.label().to_owned(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_release_past_its_support_keeps_its_findings_and_is_never_complete() {
+        let (_server, cfg) = dated_sources(&["Debian:11"]).await;
+        let eco = Ecosystem::Debian(11);
+        let packages = [openssl(eco, "1.1.1w-0+deb11u1")];
+        let last_day = gather_at(&cfg, at(2026, 9, 1) - 1, eco, &packages).await;
+        assert_eq!(detail_of(&last_day, SourceId::Osv), "ok");
+
+        let after = gather_at(&cfg, at(2026, 9, 1), eco, &packages).await;
+        assert_eq!(
+            detail_of(&after, SourceId::Osv),
+            "Debian 11 is past its support (last day 2026-08-31), so newer security fixes may be missing and the result is not complete; extended support data (Debian ELTS) is not read"
+        );
+        assert_eq!(after.targets[0].findings[0].id, "CVE-2026-0001");
+        assert!(!amivuln_core::is_complete(&after.sources));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_extended_support_version_suffix_changes_nothing() {
+        let (_server, cfg) = dated_sources(&["Ubuntu:18.04:LTS"]).await;
+        let eco = Ecosystem::Ubuntu(1804);
+        let packages = [openssl(eco, "1.1.1-1ubuntu2.1~18.04.23+esm7")];
+        let ev = gather_at(&cfg, at(2026, 11, 28), eco, &packages).await;
+        let why = detail_of(&ev, SourceId::Osv);
+        assert!(
+            why.starts_with("Ubuntu 18.04 is past its support (last day 2023-05-31)"),
+            "{why}"
+        );
+        assert!(
+            why.ends_with("extended support data (Ubuntu Pro, ESM) is not read"),
+            "{why}"
+        );
+    }
+
+    /// A mirror is tried after a failed source, and the end of a release is not
+    /// a failure of the endpoint: the findings of the first answer must stay.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dead_mirror_does_not_drop_the_findings_of_an_ended_release() {
+        let (_server, mut cfg) = dated_sources(&["Debian:11"]).await;
+        cfg.sources.distro.fallback = vec!["http://127.0.0.1:1".to_owned()];
+        cfg.sources.osv.fallback = cfg.sources.distro.fallback.clone();
+        let eco = Ecosystem::Debian(11);
+        let packages = [openssl(eco, "1.1.1w-0+deb11u1")];
+        for host in [eco, Ecosystem::Fedora(99)] {
+            let ev = gather_at(&cfg, at(2026, 11, 28), host, &packages).await;
+            assert_eq!(ev.targets[0].findings.len(), 1, "{host:?}");
+            assert!(detail_of(&ev, SourceId::Osv).starts_with("Debian 11 is past"));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mixed_run_gives_one_reason_for_each_ended_release() {
+        let (_server, cfg) =
+            dated_sources(&["Debian:6", "Debian:11", "Debian:12", "Ubuntu:25.04"]).await;
+        let packages = [
+            openssl(Ecosystem::Debian(12), "3.0.0-1"),
+            openssl(Ecosystem::Debian(11), "1.1.1-1"),
+            openssl(Ecosystem::Ubuntu(2504), "3.4.0-1"),
+            openssl(Ecosystem::Debian(11), "1.1.1-2"),
+            openssl(Ecosystem::Debian(6), "0.9.8-1"),
+        ];
+        // The same on a host of its own family and as images under another.
+        for host in [Ecosystem::Debian(12), Ecosystem::Arch] {
+            let packages: Vec<_> = packages.to_vec();
+            let ev = gather_at(&cfg, at(2026, 11, 28), host, &packages).await;
+            assert_eq!(
+                detail_of(&ev, SourceId::Osv),
+                "Debian 11 is past its support (last day 2026-08-31), so newer security fixes may be missing and the result is not complete; extended support data (Debian ELTS) is not read. \
+                 Debian 6 is past its support (older than every release amivuln has a date for), so newer security fixes may be missing and the result is not complete; extended support data (Debian ELTS) is not read. \
+                 Ubuntu 25.04 is past its support (last day 2026-01-15), so newer security fixes may be missing and the result is not complete; extended support data (Ubuntu Pro, ESM) is not read",
+                "{host:?}"
+            );
+        }
+    }
+
+    /// Go modules get an OSV report of their own on a distribution host: the
+    /// release's end belongs to the distribution's report alone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_end_of_a_release_is_said_once_beside_language_packages() {
+        let (_server, mut cfg) = dated_sources(&["Debian:11"]).await;
+        let eco = Ecosystem::Debian(11);
+        let mut module = pkg(Ecosystem::Go, "golang.org/x/net", "0.1.0", "deb");
+        module.version =
+            amivuln_core::Version::Semver(amivuln_version::SemverVersion::parse("0.1.0").unwrap());
+        let packages = [openssl(eco, "1.1.1-1"), ("c".to_owned(), module)];
+        let ev = gather_at(&cfg, at(2026, 11, 28), eco, &packages).await;
+        let osv: Vec<_> = ev
+            .sources
+            .iter()
+            .filter(|s| s.source == SourceId::Osv)
+            .map(|s| &s.status)
+            .collect();
+        assert!(
+            matches!(osv.as_slice(), [SourceStatus::Failed(why), SourceStatus::Ok]
+                if why.starts_with("Debian 11 is past")),
+            "{osv:?}"
+        );
+
+        // With the distribution's source off, the language one is not blamed.
+        cfg.sources.distro.enabled = false;
+        let ev = gather_at(&cfg, at(2026, 11, 28), eco, &packages).await;
+        assert!(amivuln_core::is_complete(&ev.sources), "{:?}", ev.sources);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fedora_release_past_its_end_of_life_is_never_complete() {
+        let (_server, cfg) = dated_sources(&[]).await;
+        let eco = Ecosystem::Fedora(43);
+        let packages = [(
+            "c".to_owned(),
+            pkg(eco, "python3-multipart", "0:1.3.0-1.fc43", "rpm"),
+        )];
+        let before = gather_at(&cfg, at(2026, 12, 2), eco, &packages).await;
+        assert_eq!(detail_of(&before, SourceId::FedoraUpdateinfo), "ok");
+
+        let after = gather_at(&cfg, at(2026, 12, 3), eco, &packages).await;
+        assert_eq!(
+            detail_of(&after, SourceId::FedoraUpdateinfo),
+            "Fedora 43 is past its support (end of life 2026-12-02, as known to this version of amivuln), so newer security fixes may be missing and the result is not complete"
+        );
+        assert!(!after.targets[0].findings.is_empty());
+
+        // Its updates are archived and answer 404: both are said.
+        let gone = Ecosystem::Fedora(42);
+        let packages = [("c".to_owned(), pkg(gone, "bash", "0:5.2-1.fc42", "rpm"))];
+        let why = detail_of(
+            &gather_at(&cfg, at(2026, 12, 3), gone, &packages).await,
+            SourceId::FedoraUpdateinfo,
+        );
+        assert!(why.starts_with("Fedora 42 is past its support"), "{why}");
+        assert!(why.contains("404"), "{why}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_disabled_distribution_source_stays_skipped() {
+        let (_server, mut cfg) = dated_sources(&["Debian:11"]).await;
+        cfg.sources.distro.enabled = false;
+        let eco = Ecosystem::Debian(11);
+        let ev = gather_at(&cfg, at(2026, 11, 28), eco, &[openssl(eco, "1.1.1-1")]).await;
+        assert_eq!(detail_of(&ev, SourceId::Osv), "skipped");
     }
 
     /// A Fedora image scanned from a Debian host used to fall into the OSV

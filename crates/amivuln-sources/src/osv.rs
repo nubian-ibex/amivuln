@@ -356,8 +356,9 @@ fn advisory_severity(raw: &RawVuln, ecosystem: &str) -> Option<String> {
         .iter()
         .find(|s| s.kind == "Ubuntu")
         .and_then(|s| rating_word(&s.score));
-    // Urgency is per package and an advisory can cover several, so it counts
-    // only when every package of the release carries the same rating.
+    // Urgency is per package and an advisory can cover several: it rates the
+    // advisory as a whole only when every package of the release carries the
+    // same one. A package's own urgency is read by `package_urgencies`.
     let urgencies: std::collections::BTreeSet<Option<String>> = raw
         .affected
         .iter()
@@ -388,6 +389,37 @@ fn advisory_severity(raw: &RawVuln, ecosystem: &str) -> Option<String> {
             .map(str::to_owned)
     };
     ubuntu.or(debian).or(rebuild).or_else(vector)
+}
+
+/// Debian's urgency of each source package of the release that has one. A
+/// package listed twice has one only when both entries state the same.
+fn package_urgencies(raw: &RawVuln, ecosystem: &str) -> Vec<(String, String)> {
+    let mut stated: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    for affected in &raw.affected {
+        let Some(package) = affected
+            .package
+            .as_ref()
+            .filter(|p| p.ecosystem == ecosystem)
+        else {
+            continue;
+        };
+        let urgency = affected
+            .ecosystem_specific
+            .as_ref()
+            .and_then(|s| rating_word(s.urgency.as_deref()?));
+        stated
+            .entry(&package.name)
+            .and_modify(|seen| {
+                if *seen != urgency {
+                    *seen = None;
+                }
+            })
+            .or_insert(urgency);
+    }
+    stated
+        .into_iter()
+        .filter_map(|(name, urgency)| Some((name.to_owned(), urgency?)))
+        .collect()
 }
 
 /// The vendor block; only the textual severity GitHub advisories carry.
@@ -449,6 +481,9 @@ pub struct OsvEntry {
     /// upper-cased: the advisory database's own rating, or the rating of its
     /// CVSS vector.
     pub severity: Option<String>,
+    /// `(package, rating)` where the advisory rates a source package on its own
+    /// (Debian's urgency). It goes before [`Self::severity`] for that package.
+    pub package_severity: Vec<(String, String)>,
 }
 
 /// Advisories grouped by CVE.
@@ -525,12 +560,14 @@ impl OsvData {
             .map(|v| v.to_ascii_uppercase())
             .or_else(|| severity_from_references(&raw.references))
             .or_else(|| advisory_severity(&raw, ecosystem));
+        let package_severity = package_urgencies(&raw, ecosystem);
         Ok(Self::from_entries(vec![OsvEntry {
             advisory: lowest_fix.clone().unwrap_or_default(),
             cves,
             fixed: lowest_fix,
             fixes,
             severity,
+            package_severity,
         }]))
     }
 
@@ -563,9 +600,19 @@ impl OsvData {
             .collect()
     }
 
-    /// The most severe textual severity recorded for a CVE, when any.
+    /// The `(package, fixed version)` pairs of each advisory that covers a CVE.
+    pub fn fixes_by_advisory(&self, cve: &str) -> impl Iterator<Item = &[(String, String)]> {
+        self.by_cve
+            .get(cve)
+            .into_iter()
+            .flatten()
+            .map(|e| e.fixes.as_slice())
+    }
+
+    /// The most severe textual severity recorded for a CVE as it concerns
+    /// `package`, when any.
     #[must_use]
-    pub fn severity_for(&self, cve: &str) -> Option<&str> {
+    pub fn severity_for(&self, cve: &str, package: &str) -> Option<&str> {
         let rank = |s: &str| match s {
             "CRITICAL" => 4,
             "HIGH" => 3,
@@ -576,7 +623,13 @@ impl OsvData {
         self.by_cve
             .get(cve)?
             .iter()
-            .filter_map(|e| e.severity.as_deref())
+            .filter_map(|e| {
+                e.package_severity
+                    .iter()
+                    .find(|(name, _)| name == package)
+                    .map(|(_, rating)| rating.as_str())
+                    .or(e.severity.as_deref())
+            })
             .max_by_key(|s| rank(s))
     }
 
@@ -896,7 +949,8 @@ mod tests {
     fn severity_of(ecosystem: &str, mut doc: serde_json::Value) -> Option<String> {
         doc["upstream"] = serde_json::json!(["CVE-2026-0001"]);
         let data = OsvData::parse_advisory(doc.to_string().as_bytes(), ecosystem).unwrap();
-        data.severity_for("CVE-2026-0001").map(str::to_owned)
+        data.severity_for("CVE-2026-0001", "openssl")
+            .map(str::to_owned)
     }
 
     #[test]
@@ -954,8 +1008,9 @@ mod tests {
         let two = serde_json::json!({"id": "ALPINE-CVE-2026-0001",
             "severity": [cvss(Some("NVD"), high), cvss(None, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:L")]});
         assert_eq!(severity_of("Alpine:v3.20", two).as_deref(), Some("LOW"));
-        // One advisory, two source packages rated differently: neither urgency
-        // can be pinned on the package asked about, so the vector decides.
+        // One advisory, two source packages rated differently: each has its own
+        // urgency, and a package the advisory rates in neither way is left to
+        // the vector.
         let two = serde_json::json!({"id": "DEBIAN-CVE-2026-0001",
         "severity": [cvss(None, high)],
         "affected": [
@@ -964,7 +1019,23 @@ mod tests {
             {"package": {"name": "zlib", "ecosystem": "Debian:12"},
              "ecosystem_specific": {"urgency": "not yet assigned"}},
         ]});
-        assert_eq!(severity_of("Debian:12", two).as_deref(), Some("HIGH"));
+        let data = OsvData::parse_advisory(
+            {
+                let mut doc = two;
+                doc["upstream"] = serde_json::json!(["CVE-2026-0001"]);
+                doc.to_string()
+            }
+            .as_bytes(),
+            "Debian:12",
+        )
+        .unwrap();
+        for (package, severity) in [("minizip", "LOW"), ("zlib", "HIGH"), ("openssl", "HIGH")] {
+            assert_eq!(
+                data.severity_for("CVE-2026-0001", package),
+                Some(severity),
+                "{package}"
+            );
+        }
         // A language advisory is not rated from its vector (ADR-0013).
         let rust = serde_json::json!({"id": "RUSTSEC-2026-0001", "severity": [cvss(None, high)]});
         assert_eq!(severity_of("crates.io", rust), None);
@@ -993,7 +1064,10 @@ mod tests {
             }]
         }"#;
         let d = OsvData::parse_advisory(json, "Red Hat:enterprise_linux:9::baseos").unwrap();
-        assert_eq!(d.severity_for("CVE-2023-5363"), Some("IMPORTANT"));
+        assert_eq!(
+            d.severity_for("CVE-2023-5363", "openssl"),
+            Some("IMPORTANT")
+        );
         assert_eq!(
             d.fixes_for("CVE-2023-5363"),
             [("openssl".to_owned(), "1:3.0.7-25.el9_3".to_owned())]
@@ -1005,7 +1079,7 @@ mod tests {
             .replace("#important", "#bogus");
         let d = OsvData::parse_advisory(other.as_bytes(), "Red Hat:enterprise_linux:9::baseos")
             .unwrap();
-        assert_eq!(d.severity_for("CVE-2023-5363"), None);
+        assert_eq!(d.severity_for("CVE-2023-5363", "openssl"), None);
     }
 
     #[test]

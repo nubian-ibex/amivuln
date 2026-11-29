@@ -19,6 +19,7 @@ mod process;
 mod report;
 mod score;
 mod source;
+mod support;
 mod vex;
 
 pub use baseline::{Baseline, BaselineError, parse_baseline};
@@ -39,6 +40,7 @@ pub use report::{
 };
 pub use score::{Grade, Score, score};
 pub use source::{SourceId, SourceReport, SourceStatus, is_complete};
+pub use support::{Day, PastSupport};
 pub use vex::{VexStatement, apply_vex, parse_vex};
 
 /// Makes `cargo test` run the code examples in the README.

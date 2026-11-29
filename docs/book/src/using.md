@@ -117,7 +117,7 @@ reads its package database from an exported root file system and never runs
 anything inside it.
 
 ```bash
-id=$(podman create docker.io/library/alpine:3.18.0 true)
+id=$(podman create docker.io/library/alpine:3.24 true)
 amivuln --container "$id" --fail-on high
 podman rm "$id"
 ```
