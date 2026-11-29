@@ -103,8 +103,14 @@ directions:
 
 Decision:
 
-- On every RPM package, a fix that names the package wins over one filed under
-  its source.
+- On every RPM package, a fix that names the package and can judge it wins over
+  one filed under its source where the two do not compare. They compare when the
+  package has its source's version and release, and either the epochs match or
+  the package is below the source's fix as written: then both count, so the
+  lowest build that fixes the package is reported. `RLSA-2026:55439` files an
+  earlier `curl` build under the source, and `RLSA-2026:100686` names
+  `curl-minimal` in a later one. On Rocky Linux a subpackage's own epoch is left
+  out of the source's fix here too (`mod_ssl`).
 - On Rocky Linux the source's release is kept for every subpackage, so a fix
   filed under the source alone is compared by release, without epochs.
 - A Rocky Linux subpackage whose source is named without its release is
@@ -137,10 +143,10 @@ findings to none.
 
 Consequences: Rocky Linux asks the source from epoch 0 on for every
 subpackage, so a few more advisory documents are read (3 to 32 on a Rocky
-Linux 9 image). A source that raised its epoch while its version went down
-within one major release would read an older subpackage as patched; ADR-0018
-already accepted this for subpackages with a version of their own, and no case
-is known.
+Linux 9 image). For a subpackage of its own version, whose source's epoch is
+always left out, a source that raised its epoch while its version went down
+within one major release would read an older build as patched; ADR-0018 already
+accepted this, and no case is known.
 
 ## Amendment (2026-11-28, second, Proposed): cut epochs
 

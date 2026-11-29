@@ -584,6 +584,40 @@ fn source_release_verdict(pkg: &PackageRef, published: &[(String, String)]) -> O
     })
 }
 
+/// A fix filed under the source, as it judges an rpm package, when it does.
+///
+/// With no fix naming the package it counts, except for a Rocky Linux
+/// subpackage, which compares it by release (`source_release_verdict`). Beside
+/// one naming the package it counts only where it cannot settle what that one
+/// leaves open, so the lowest build that fixes the package is reported: the
+/// package has its source's release, and either the epochs match, or the
+/// package is below the fix as written. A Rocky Linux subpackage's epoch may be
+/// its own (`mod_ssl`), and then the source's fix is read with it.
+fn beside_source(pkg: &PackageRef, names_it: bool, fix: Version) -> Option<Version> {
+    let rocky = matches!(pkg.ecosystem, Ecosystem::Rocky(_));
+    if !names_it {
+        return (!(rocky && pkg.source_vr.is_some())).then_some(fix);
+    }
+    if !has_source_release(pkg) {
+        return None;
+    }
+    let (Version::Rpm(installed), Version::Rpm(evr)) = (&pkg.version, &fix) else {
+        return None;
+    };
+    if evr.epoch() == installed.epoch() {
+        return Some(fix);
+    }
+    if rocky && !keeps_epochs(pkg, &fix) {
+        let release = evr.release()?;
+        return Some(rpm_version(&format!(
+            "{}:{}-{release}",
+            installed.epoch(),
+            evr.version()
+        )));
+    }
+    (pkg.version.compare(&fix) == Some(Ordering::Less)).then_some(fix)
+}
+
 /// The product line an rpm version is of: the first component of the version
 /// (`22` of `1:22.23.4`), which a module stream pins.
 fn product_line(version: &Version) -> &str {
@@ -647,20 +681,25 @@ fn judge(pkg: &PackageRef, osv: &OsvData, cve: &str) -> Option<Verdict> {
     // fix filed under the source: `source_release_verdict` does that.
     let own_version = matches!(pkg.ecosystem, Ecosystem::Rocky(_)) && pkg.source_vr.is_some();
     let published = fixes_to_judge(pkg, osv, cve)?;
-    // Nor does any rpm once a fix names it: the source's lower epoch (`httpd`
-    // beside `mod_ssl`) would read an old build as patched.
-    let by_source = matches!(pkg.version, Version::Rpm(_))
-        && !own_version
-        && !published.iter().any(|(name, _)| *name == pkg.name);
-    let named = |name: &str| {
-        name.is_empty()
-            || name == pkg.osv_name()
-            || (by_source && Some(name) == pkg.source_name.as_deref())
-    };
+    // Once a fix that can judge an rpm names it, the source's counts only where
+    // it compares: its lower epoch (`httpd` beside `mod_ssl`) would read an old
+    // build as patched.
+    let names_it = published
+        .iter()
+        .any(|(name, fix)| *name == pkg.name && !another_world(pkg, &parse(fix)));
     let fixes: Vec<Version> = published
         .iter()
-        .filter(|(name, _)| named(name))
-        .map(|(_, fix)| parse(fix))
+        .filter_map(|(name, fix)| {
+            if name.is_empty() || name == pkg.osv_name() {
+                Some(parse(fix))
+            } else if matches!(pkg.version, Version::Rpm(_))
+                && Some(name) == pkg.source_name.as_ref()
+            {
+                beside_source(pkg, names_it, parse(fix))
+            } else {
+                None
+            }
+        })
         .collect();
     // A fix of another world cannot judge this package: a module build never
     // judges a package outside a module (ADR-0018), and on a package of a
@@ -1411,6 +1450,59 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn the_lowest_fix_is_reported_when_the_sources_is_comparable() {
+        // `RLSA-2026:55439` files the earlier build under `curl`, and
+        // `RLSA-2026:100686` names the binaries: both fix `curl-minimal`.
+        for (ecosystem, name) in [
+            (Ecosystem::Rocky(9), "Rocky Linux:9"),
+            (Ecosystem::Alma(9), "AlmaLinux:9"),
+        ] {
+            let osv = advisories(
+                name,
+                &[
+                    &[("curl", "0:7.76.1-40.el9_8.5")],
+                    &[("curl-minimal", "0:7.76.1-44.el9_9.1")],
+                ],
+            );
+            let package = PackageRef {
+                ecosystem,
+                source_name: Some("curl".into()),
+                source_vr: matches!(ecosystem, Ecosystem::Rocky(_))
+                    .then(|| "7.76.1-26.el9_3.2".to_owned()),
+                ..rhel_pkg("curl-minimal", "7.76.1-26.el9_3.2")
+            };
+            assert_eq!(
+                fixed_in(&osv_findings(&package, &osv, &no_vex())),
+                [rpm_version("0:7.76.1-40.el9_8.5")],
+                "{ecosystem:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rocky_source_fix_is_the_lowest_by_release_whatever_its_epoch() {
+        // `mod_ssl` has epoch 1 and `httpd` none: the earlier `httpd` build
+        // fixes it, and is reported with the package's own epoch.
+        let osv = advisories(
+            "Rocky Linux:9",
+            &[
+                &[("httpd", "0:2.4.57-8.el9")],
+                &[("mod_ssl", "1:2.4.57-11.el9_4")],
+            ],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Rocky(9),
+            source_name: Some("httpd".into()),
+            source_vr: Some("2.4.57-5.el9".into()),
+            ..rhel_pkg("mod_ssl", "1:2.4.57-5.el9")
+        };
+        assert_eq!(
+            fixed_in(&osv_findings(&package, &osv, &no_vex())),
+            [rpm_version("1:2.4.57-8.el9")]
+        );
+    }
+
     /// The Rocky Linux main package: with whole epochs the extra question for
     /// the cut one returns every advisory, satisfied ones too.
     #[test]
@@ -1579,6 +1671,36 @@ mod tests {
     }
 
     #[test]
+    fn a_lower_source_fix_of_a_higher_epoch_is_still_reported() {
+        // Nothing the package is below can settle it, so the lowest stays.
+        for ecosystem in [Ecosystem::Rocky(9), Ecosystem::Alma(9)] {
+            let name = match ecosystem {
+                Ecosystem::Alma(_) => "AlmaLinux:9",
+                _ => "Rocky Linux:9",
+            };
+            let osv = advisories(
+                name,
+                &[
+                    &[("nginx", "2:1.20.1-24.el9_7.2")],
+                    &[("nginx-core", "2:1.20.1-32.el9_9.1")],
+                ],
+            );
+            let version = "1.24.0-9.module+el9.9.0+40470+521cb987";
+            let package = PackageRef {
+                ecosystem,
+                source_name: Some("nginx".into()),
+                source_vr: matches!(ecosystem, Ecosystem::Rocky(_)).then(|| version.to_owned()),
+                ..rhel_pkg("nginx-core", &format!("1:{version}"))
+            };
+            assert_eq!(
+                fixed_in(&osv_findings(&package, &osv, &no_vex())),
+                [rpm_version("2:1.20.1-24.el9_7.2")],
+                "{ecosystem:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_binary_fix_of_the_stream_stands_beside_another_streams_advisory() {
         // `rubygem-psych` of ruby 2.5: its own stream's advisory names a build
         // above it, though the major of `psych` is not ruby's.
@@ -1607,6 +1729,29 @@ mod tests {
         assert_eq!(
             fixed_in(&osv_findings(&package, &osv, &no_vex())),
             [rpm_version("0:3.0.2-119.module+el8.10.0+40506+31b62bb5")]
+        );
+    }
+
+    #[test]
+    fn a_binary_fix_that_cannot_judge_does_not_set_the_sources_aside() {
+        // `rubygem-psych` of ruby 3.0 on AlmaLinux: the only fix naming it is
+        // of another stream, and the source's still judges, as in 1.3.1.
+        let osv = advisory(
+            "AlmaLinux:8",
+            &[
+                ("ruby", "0:3.3.8-10.module_el8.10.0+4000+aaaaaaaa"),
+                ("rubygem-psych", "0:5.1.2-10.module_el8.10.0+4000+aaaaaaaa"),
+            ],
+        );
+        let package = PackageRef {
+            ecosystem: Ecosystem::Alma(8),
+            source_name: Some("ruby".into()),
+            source_vr: Some("3.0.4-143.module_el8.10.0+3852+ce828b19".into()),
+            ..rhel_pkg("rubygem-psych", "3.3.2-143.module_el8.10.0+3852+ce828b19")
+        };
+        assert_eq!(
+            fixed_in(&osv_findings(&package, &osv, &no_vex())),
+            [rpm_version("0:3.3.8-10.module_el8.10.0+4000+aaaaaaaa")]
         );
     }
 
@@ -1647,6 +1792,18 @@ mod tests {
             "nginx",
             "1",
             "1.22.1-8.module+el9.7.0+40008+ca1c123e.1",
+        );
+        assert_eq!(
+            fixed_in(&osv_findings(&module, &osv, &no_vex())),
+            [rpm_version("2:1.20.1-22.el9_6.2")]
+        );
+        // The same beside a later fix naming the binary: the lower one stands.
+        let osv = advisories(
+            "Rocky Linux:9",
+            &[
+                &[("nginx", "2:1.20.1-22.el9_6.2")],
+                &[("nginx-core", "2:1.20.1-24.el9_7.1")],
+            ],
         );
         assert_eq!(
             fixed_in(&osv_findings(&module, &osv, &no_vex())),
