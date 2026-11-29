@@ -50,7 +50,8 @@
       }
     },
     "complete": {
-      "type": "boolean"
+      "type": "boolean",
+      "description": "False when a required source failed or an input could not be checked. Treat it as unknown, not as clean."
     },
     "sources": {
       "type": "array",
@@ -134,6 +135,26 @@
               "type": "string"
             },
             "description": "Other binary packages built from the same source that the same update also upgrades."
+          }
+        }
+      }
+    },
+    "unresolved": {
+      "type": "array",
+      "description": "Inputs that could not be checked; present only when there are any, and then complete is false.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "input",
+          "reason"
+        ],
+        "properties": {
+          "input": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
           }
         }
       }

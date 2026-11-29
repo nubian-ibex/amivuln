@@ -233,11 +233,14 @@ fn add_installed(
     }
 }
 
+/// `not_owned` receives the targets no installed package matches, to tell them
+/// from a lookup that broke.
 pub(crate) fn resolve_all(
     targets: &[String],
     all: bool,
     eco: Ecosystem,
     probe: bool,
+    not_owned: &mut Vec<String>,
 ) -> (Vec<(String, PackageRef)>, Vec<Unresolved>) {
     let runner = SystemRunner::default();
     let mut resolved: Vec<(String, PackageRef)> = Vec::new();
@@ -283,10 +286,15 @@ pub(crate) fn resolve_all(
         };
         match resolved_one {
             Ok(p) => resolved.push((t.clone(), p)),
-            Err(e) => unresolved.push(Unresolved {
-                input: t.clone(),
-                reason: e.to_string(),
-            }),
+            Err(e) => {
+                if matches!(e, ResolveError::NotFound(_)) {
+                    not_owned.push(t.clone());
+                }
+                unresolved.push(Unresolved {
+                    input: t.clone(),
+                    reason: e.to_string(),
+                });
+            }
         }
     }
     (resolved, unresolved)

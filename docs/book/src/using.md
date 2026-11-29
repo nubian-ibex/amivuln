@@ -38,9 +38,9 @@ amivuln restart                    # processes still running files an update rep
 ```
 
 `cve` answers `affected`, `not affected` or `unknown`. `unknown` means the
-distribution has no record of the CVE: it is not a statement that the host is
-safe. After you install the update, `restart` lists the processes
-that still run the old code.
+distribution has no record of the CVE, or that an input could not be checked:
+it is not a statement that the host is safe. After you install the update,
+`sudo amivuln restart` lists the processes that still run the old code.
 
 ## On a server, on a schedule
 

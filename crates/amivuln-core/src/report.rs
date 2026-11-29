@@ -111,7 +111,8 @@ pub struct RunReport {
     pub generated_at: String,
     /// Host facts.
     pub host: HostMeta,
-    /// False when a required source failed (invariant 3).
+    /// False when a required source failed (invariant 3) or an input could
+    /// not be checked.
     pub complete: bool,
     /// One entry per consulted source.
     pub sources: Vec<SourceReport>,
@@ -132,7 +133,7 @@ pub struct PendingReport {
     pub generated_at: String,
     /// Host facts.
     pub host: HostMeta,
-    /// False when a required source failed.
+    /// False when a required source failed or an input could not be checked.
     pub complete: bool,
     /// One entry per consulted source.
     pub sources: Vec<SourceReport>,
@@ -142,6 +143,8 @@ pub struct PendingReport {
     pub updates: Vec<crate::pending::PendingUpdate>,
     /// Affected findings no published update closes yet.
     pub without_fix: usize,
+    /// Inputs that could not be checked.
+    pub unresolved: Vec<Unresolved>,
 }
 
 /// Result of `amivuln cve`.
@@ -153,7 +156,7 @@ pub struct CveReport {
     pub generated_at: String,
     /// Host facts.
     pub host: HostMeta,
-    /// False when a required source failed.
+    /// False when a required source failed or an input could not be checked.
     pub complete: bool,
     /// One entry per consulted source.
     pub sources: Vec<SourceReport>,
@@ -161,6 +164,8 @@ pub struct CveReport {
     pub suppressed: std::collections::BTreeMap<String, String>,
     /// One answer per queried CVE.
     pub answers: Vec<crate::pending::CveAnswer>,
+    /// Inputs that could not be checked.
+    pub unresolved: Vec<Unresolved>,
 }
 
 /// A process, or the processes of one service, that need a restart.
@@ -193,6 +198,15 @@ pub struct RestartReport {
     pub unreadable: usize,
     /// Things to restart, by unit.
     pub items: Vec<RestartItem>,
+}
+
+impl RestartReport {
+    /// True when every process was inspected, and at least one was: only then
+    /// does an empty list of items mean that nothing needs a restart.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.inspected > 0 && self.unreadable == 0
+    }
 }
 
 /// Threshold for `--fail-on`.

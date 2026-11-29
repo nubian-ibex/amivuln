@@ -207,7 +207,7 @@ fn handle(request: &Value, run_tool: &mut dyn FnMut(&[String]) -> ToolOutput) ->
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "amivuln", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "Read-only CVE checks for this host. Results are amivuln JSON reports; check `complete` and `sources` before treating an empty result as clean."
+                    "instructions": "Read-only CVE checks for this host. Results are amivuln JSON reports; check `complete`, `sources` and `unresolved` before treating an empty result as clean."
                 }),
             )
         }

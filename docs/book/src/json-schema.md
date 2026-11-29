@@ -16,8 +16,11 @@ Rules:
 - `findings` (affected) and `unverified` are separate arrays.
 - A finding `id` is a CVE id, or a distribution update id when the update
   names no CVE.
-- `complete: false` means a required source failed. Treat it as unknown, not
-  as clean.
+- `complete: false` means a required source failed or an input could not be
+  checked. Treat it as unknown, not as clean. The inputs are in `unresolved`
+  (in `cve` and `pending` documents it is present only when there are any; a
+  `cve` answer is then never `not_affected`). In a `restart` document it means
+  that not every process was inspected.
 - The `host` object only ever holds `os_id`, `os_version` and `arch`.
 
 Validate a document:

@@ -126,7 +126,7 @@ pub fn render_prometheus(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
     }
     writeln!(
         out,
-        "# HELP amivuln_run_complete 1 when no required source failed."
+        "# HELP amivuln_run_complete 1 when no required source failed and every input was checked."
     )?;
     writeln!(out, "# TYPE amivuln_run_complete gauge")?;
     writeln!(out, "amivuln_run_complete {}", u8::from(r.complete))?;

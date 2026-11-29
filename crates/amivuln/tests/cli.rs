@@ -1225,21 +1225,25 @@ fn restart_reads_proc_without_a_package_manager_and_emits_valid_json() {
         .args(["restart", "-f", "json"])
         .output()
         .unwrap();
-    // 0 when nothing runs a replaced file, 1 when something does (a CI runner
-    // may have just been updated); never an error.
-    assert!(
-        matches!(out.status.code(), Some(0 | 1)),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
     let v = json(&out);
     assert_eq!(v["kind"], "restart");
     assert!(v["inspected"].as_u64().unwrap() >= 1);
-    let schema: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../docs/book/src/schema/restart-v1.json"
-    ))
-    .unwrap();
-    let _ = schema;
+    // Without root some processes cannot be read: that is not "complete".
+    let complete = v["unreadable"] == 0;
+    assert_eq!(v["complete"], complete, "{v}");
+    // 1 when something runs a replaced file (a CI runner may have just been
+    // updated); else 0 only when every process was inspected, 3 when not.
+    let expected = match (v["items"].as_array().unwrap().is_empty(), complete) {
+        (false, _) => 1,
+        (true, true) => 0,
+        (true, false) => 3,
+    };
+    assert_eq!(
+        out.status.code(),
+        Some(expected),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2379,7 +2383,7 @@ async fn flatpak_runtimes_are_judged_by_the_nvd_and_the_builders_notes() {
         note.contains("1 runtimes have no manifest.json") && note.contains("org.example.Locale"),
         "{note}"
     );
-    assert_eq!(v["complete"], true);
+    assert_eq!(v["complete"], false, "an extension was not checked");
     assert_eq!(out.status.code(), Some(3), "an unresolved target is exit 3");
 
     // The VEX and SBOM say what the builder settled.
@@ -4123,5 +4127,191 @@ async fn an_ubuntu_cve_record_that_cannot_be_read_is_never_complete() {
         assert_eq!(v["complete"], false, "{v}");
         // What was read is still reported.
         assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+    }
+}
+
+/// Runs the binary in `sb` with arguments that name files of the sandbox.
+async fn run_paths(mut cmd: Command, args: Vec<String>) -> std::process::Output {
+    cmd.args(args);
+    tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap()
+}
+
+fn owned(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| (*a).to_owned()).collect()
+}
+
+/// An empty list, and an SBOM with a package of the fixtures beside a component
+/// that cannot be checked.
+fn unread_inputs(sb: &Sandbox, version: &str) -> (String, String) {
+    let empty = sb.path().join("empty.txt");
+    std::fs::write(&empty, "# nothing here\n").unwrap();
+    let sbom = sb.path().join("partial.cdx.json");
+    std::fs::write(
+        &sbom,
+        format!(
+            r#"{{"bomFormat":"CycloneDX","components":[
+            {{"purl":"pkg:rpm/fedora/python3-multipart@{version}"}},
+            {{"purl":"pkg:npm/left-pad@1.3.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    (empty.display().to_string(), sbom.display().to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cve_and_pending_never_read_an_unchecked_input_as_clean() {
+    let server = MockServer::start().await;
+    mount_fedora(&server).await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let (empty, _) = unread_inputs(&sb, "1.3.0-1.fc43");
+    for command in [vec!["cve", "CVE-2026-28356"], vec!["pending"]] {
+        let mut args = owned(&command);
+        args.extend(owned(&["--distro", "fedora:99", "--packages-from", &empty]));
+        let text = run_paths(sb.cmd(), args.clone()).await;
+        let shown = stdout(&text);
+        assert_eq!(text.status.code(), Some(3), "{command:?}: {shown}");
+        assert!(shown.contains("unresolved --packages-from"), "{shown}");
+        assert!(
+            shown.contains("result: INCOMPLETE (an input could not be checked)"),
+            "{shown}"
+        );
+        args.extend(owned(&["-f", "json"]));
+        let out = run_paths(sb.cmd(), args).await;
+        assert_eq!(out.status.code(), Some(3), "{command:?}");
+        let v = json(&out);
+        assert_eq!(v["complete"], false, "{v}");
+        assert_eq!(v["unresolved"][0]["input"], "--packages-from", "{v}");
+    }
+}
+
+/// A CVE no checked package is affected by says nothing about the components
+/// that were not checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cve_is_never_not_affected_while_an_input_is_unchecked() {
+    let server = MockServer::start().await;
+    mount_fedora(&server).await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    // The version that fixes CVE-2026-28356.
+    let (_, fixed) = unread_inputs(&sb, "1.3.1-1.fc43");
+    let args = |sbom: &str, extra: &[&str]| {
+        let mut a = owned(&["cve", "CVE-2026-28356", "--distro", "fedora:99", "--sbom"]);
+        a.push(sbom.to_owned());
+        a.extend(owned(extra));
+        a
+    };
+    let out = run_paths(sb.cmd(), args(&fixed, &["-f", "json"])).await;
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+    assert_eq!(v["answers"][0]["state"], "unknown", "{v}");
+    assert_eq!(v["unresolved"][0]["input"], "sbom:pkg:npm", "{v}");
+    let text = run_paths(sb.cmd(), args(&fixed, &[])).await;
+    assert!(
+        stdout(&text).contains("CVE-2026-28356: not every input could be checked"),
+        "{}",
+        stdout(&text)
+    );
+
+    // What was found stays found: affected, with the unchecked input named.
+    let (_, open) = unread_inputs(&sb, "1.3.0-1.fc43");
+    let out = run_paths(sb.cmd(), args(&open, &["-f", "json"])).await;
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["answers"][0]["state"], "affected", "{v}");
+    let mut pending = owned(&["pending", "--distro", "fedora:99", "-f", "json", "--sbom"]);
+    pending.push(open);
+    let out = run_paths(sb.cmd(), pending).await;
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["summary"]["updates"], 1, "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_with_an_unresolved_target_is_not_complete() {
+    let server = MockServer::start().await;
+    mount_fedora(&server).await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let args = |format: &str| {
+        owned(&[
+            "python3-multipart@0:1.3.0-1.fc43",
+            "a b@1",
+            "--distro",
+            "fedora:99",
+            "--color",
+            "never",
+            "-f",
+            format,
+        ])
+    };
+    let out = run_paths(sb.cmd(), args("json")).await;
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+    for (format, needle) in [
+        (
+            "summary",
+            "result: INCOMPLETE (an input could not be checked)",
+        ),
+        ("prometheus", "amivuln_run_complete 0"),
+        ("markdown", "an input could not be checked"),
+    ] {
+        let out = run_paths(sb.cmd(), args(format)).await;
+        assert!(stdout(&out).contains(needle), "{format}: {}", stdout(&out));
+    }
+    // The MCP server hands the same report to the agent.
+    let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_target","arguments":{"targets":["a b@1"],"distro":"fedora:99"}}}"#;
+    let mut cmd = sb.cmd();
+    cmd.arg("mcp").write_stdin(call);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(stdout(&out).trim()).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(report["complete"], false, "{report}");
+}
+
+/// An input a command does not read is refused: answering about the host when
+/// something else was asked would read as an answer about it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_a_command_does_not_read_is_a_usage_error() {
+    let sb = Sandbox::new("http://127.0.0.1:9", "/updates");
+    let cve = ["cve", "CVE-2026-28356"];
+    let mut cases: Vec<(Vec<&str>, &str)> = vec![
+        (vec!["pending", "--package", "x"], "--package"),
+        (
+            vec!["pending", "--purl", "pkg:rpm/fedora/x@1-1.fc43"],
+            "--purl",
+        ),
+        ([&cve[..], &["--file", "/bin/true"]].concat(), "--file"),
+        ([&cve[..], &["--pid", "1"]].concat(), "--pid"),
+    ];
+    for command in ["restart", "mcp"] {
+        for input in [
+            ["--package", "x"],
+            ["--container", "x"],
+            ["--sbom", "x"],
+            ["--packages-from", "x"],
+        ] {
+            cases.push(([&[command][..], &input[..]].concat(), input[0]));
+        }
+        cases.push((vec![command, "--kernel"], "--kernel"));
+        cases.push((vec![command, "--flatpak"], "--flatpak"));
+    }
+    cases.push((vec!["mcp", "--distro", "arch"], "--distro"));
+    for (args, option) in cases {
+        let out = run_paths(sb.cmd(), owned(&args)).await;
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(64), "{args:?}: {err}");
+        assert!(
+            err.contains("does not read") && err.contains(option),
+            "{args:?}: {err}"
+        );
     }
 }

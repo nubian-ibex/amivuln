@@ -30,7 +30,9 @@ The last lines list every source that was consulted, its status
 (`ok`, `stale`, `failed`, `skipped`), its age, and whether the result is
 complete. A required source that failed makes the result **incomplete**: the
 output says so loudly and the exit code is 2, so an outage can never look like
-a clean scan.
+a clean scan. An input that could not be checked (a package that does not
+resolve, a container that cannot be exported, an empty list) is listed as
+`unresolved`, makes the result incomplete too, and exits 3.
 
 A distribution release past its support fails its source the same way, with the
 release and the date in the detail, because newer security fixes may be missing
@@ -252,8 +254,9 @@ closed.
 The statements are this tool's assessment of this host, not an attestation
 by the distribution. A run that was incomplete is marked
 `amivuln:complete = false` in the CycloneDX metadata, and a package amivuln
-could not resolve is counted in `amivuln:unresolved`; the exit code is 2 as
-usual. The output is deterministic: components and statements are sorted by
+could not resolve is counted in `amivuln:unresolved`; the exit code is 2 for a
+failed source and 3 for an unresolved input. SARIF, CSV and OpenVEX carry no
+such mark: read the exit code. The output is deterministic: components and statements are sorted by
 purl, and nothing random (no serial number) is added. The tests validate both
 documents against the official schemas.
 
@@ -282,7 +285,9 @@ sudo systemctl enable --now amivuln.timer
 
 Adjust `ExecStart` and `ReadWritePaths` when the textfile directory differs.
 Exit codes 1 (policy), 2 (incomplete) and 3 (unresolved) still write a valid
-file, so the unit only fails on a usage or internal error.
+file, so the unit only fails on a usage or internal error. Alert on
+`amivuln_run_complete == 0`: it covers both a failed source and an input that
+could not be checked.
 
 ## Behind a proxy or a corporate CA
 
@@ -325,8 +330,10 @@ the result is the same versioned report the command line prints.
 There is no shell, no file path input and no way to pass options: a target that
 starts with `-` or holds control characters is refused. The server updates the
 local cache like any other run; pass `--offline` or `--no-cache` to
-`amivuln mcp` to restrict that. Always read `complete` and `sources` in a
-result before treating an empty list as clean.
+`amivuln mcp` to restrict that. Always read `complete`, `sources` and
+`unresolved` in a result before treating an empty list as clean. The server
+takes `--config`, `--offline` and `--no-cache`; an input such as `--container`
+or `--distro` given to it is refused, because no tool would read it.
 
 ## Checking an SBOM
 
@@ -335,7 +342,8 @@ CycloneDX JSON document (any 1.x), checks every component whose purl is an
 `rpm`, `deb`, `apk` or `alpm` package and leaves the host alone. A purl whose
 namespace disagrees with `--distro` is an error. Components that are not OS
 packages (npm, PyPI, Maven and so on) are not dropped silently: they appear as
-`unresolved` entries, one per purl type with a count, and the run exits with 3.
+`unresolved` entries, one per purl type with a count, the result is incomplete
+and the run exits with 3. `cve` then answers `unknown`, never `not affected`.
 To gate only on OS packages, filter the SBOM first, for example with
 `jq '.components |= map(select(.purl // "" | startswith("pkg:rpm/")))'`.
 

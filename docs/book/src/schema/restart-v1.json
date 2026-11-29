@@ -61,6 +61,10 @@
         }
       }
     },
+    "complete": {
+      "type": "boolean",
+      "description": "False when a process could not be inspected, or none was. An empty list of items then does not mean that nothing needs a restart."
+    },
     "inspected": {
       "type": "integer",
       "minimum": 0

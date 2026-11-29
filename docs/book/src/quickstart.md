@@ -21,7 +21,7 @@ amivuln --packages-from list.txt   # check a package list exported from another 
 `cve` exits 1 when a package is affected. When the distribution data has no
 record of the CVE it says so explicitly: that is not a statement that the host
 is safe. `pending` groups subpackages built from one source into one update and
-ranks by exploited (KEV) findings, severity and EPSS. `restart` reads `/proc` (run it as root to see every process; the output says how many it could not inspect) and exits 1 when something needs a restart. `services` lists running systemd services that are not packaged without failing the run. A whole-system scan also
+ranks by exploited (KEV) findings, severity and EPSS. `restart` reads `/proc` and exits 1 when something needs a restart; run it as root, because without that it cannot inspect every process, says the result is incomplete and exits 3 when it found nothing. `services` lists running systemd services that are not packaged without failing the run; the result is still incomplete, since they were not checked. A whole-system scan also
 prints a host score from A to F (see ADR-0011 in the repository).
 
 ## Read the result

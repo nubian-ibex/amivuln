@@ -196,7 +196,7 @@ pub fn render_markdown(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
     writeln!(out, "# amivuln {}", r.tool_version)?;
     writeln!(
         out,
-        "\nGenerated {} for {} {} ({}). Sources: {}.",
+        "\nGenerated {} for {} {} ({}). Result: {}.",
         r.generated_at,
         r.host.os_id,
         r.host.os_version,
@@ -267,9 +267,14 @@ pub fn render_markdown(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
         )?;
     }
     if !r.complete {
+        let why = if amivuln_core::is_complete(&r.sources) {
+            "an input could not be checked"
+        } else {
+            "a required source failed"
+        };
         writeln!(
             out,
-            "\n> **incomplete result**: a required source failed; do not treat this as clean"
+            "\n> **incomplete result**: {why}; do not treat this as clean"
         )?;
     }
     Ok(())
