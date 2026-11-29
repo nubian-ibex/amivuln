@@ -316,11 +316,11 @@ consultada de novo em cada espelho de `fallback`, na ordem escrita, antes de
 contar como falha. Toda chamada que falha é repetida com backoff exponencial e
 jitter (`retries`, padrão 2, no máximo 10); um `Retry-After` enviado pelo
 servidor é respeitado dentro do orçamento de tentativas. Um endpoint que falha
-repetidamente aciona um disjuntor por endpoint e é ignorado pelo restante da
-execução (`cooldown`, 30 s por padrão), de modo que um espelho morto não trava a
-verificação. Um host lento pode ser desacelerado de propósito com
-`min_interval`, que espaça as requisições ao mesmo host (por exemplo
-`"100ms"`).
+repetidamente aciona um disjuntor por endpoint e é ignorado até o fim da pausa
+(`cooldown`, 30 s por padrão), quando uma única requisição o tenta de novo, de
+modo que um espelho morto não trava a verificação. Um host lento pode ser
+desacelerado de propósito com `min_interval`, que espaça as requisições ao mesmo
+host (por exemplo `"100ms"`).
 
 A ordem de fallback é: endpoint primário, depois espelhos, depois o cache,
 depois o banco offline instalado (veja a seção sobre o banco offline) e, por
