@@ -273,6 +273,19 @@ pub struct UpstreamInfo {
     pub ignored: Vec<String>,
 }
 
+/// The source of the tree a Tumbleweed kernel is built from, when `source`
+/// builds one. Each flavor has a source package of its own, but Tumbleweed's
+/// data names only the tree (`kernel-source`, `kernel-source-longterm`), at the
+/// version the flavors share with it. Leap's names every flavor.
+fn tumbleweed_kernel_tree(source: &str) -> Option<&'static str> {
+    match source.strip_prefix("kernel-")? {
+        "default" | "default-base" | "kvmsmall" | "vanilla" | "64kb" | "lpae" | "pae" | "debug"
+        | "zfcpdump" | "syzkaller" | "obs-build" => Some("kernel-source"),
+        "longterm" => Some("kernel-source-longterm"),
+        _ => None,
+    }
+}
+
 /// An installed (or user-specified) package.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackageRef {
@@ -312,14 +325,21 @@ pub fn is_module_build(version: &str) -> bool {
 impl PackageRef {
     /// The name OSV files this package's advisories under: the source package
     /// on Alpine, Debian, Ubuntu and openSUSE, so a binary such as `libssl3` is
-    /// asked about as `openssl`, and the installed name elsewhere.
+    /// asked about as `openssl`, and the installed name elsewhere. A kernel on
+    /// openSUSE Tumbleweed is filed under the source of its tree.
     #[must_use]
     pub fn osv_name(&self) -> &str {
         match self.ecosystem {
             Ecosystem::Alpine(_)
             | Ecosystem::Debian(_)
             | Ecosystem::Ubuntu(_)
-            | Ecosystem::Opensuse(_) => self.source_name.as_deref().unwrap_or(&self.name),
+            | Ecosystem::Opensuse(_) => {
+                let source = self.source_name.as_deref().unwrap_or(&self.name);
+                match self.ecosystem {
+                    Ecosystem::Opensuse(0) => tumbleweed_kernel_tree(source).unwrap_or(source),
+                    _ => source,
+                }
+            }
             _ => &self.name,
         }
     }
@@ -394,6 +414,63 @@ mod tests {
         // LTS releases and other distributions are not judged by this rule.
         assert!(!ended(2204, 2099, 1));
         assert!(!Ecosystem::Debian(11).interim_support_ended(2099, 1));
+    }
+
+    #[test]
+    fn tumbleweed_files_kernel_flavors_under_the_kernel_source() {
+        let named = |ecosystem, name: &str, source: Option<&str>| {
+            PackageRef {
+                module_stream: None,
+                ecosystem,
+                name: name.into(),
+                source_name: source.map(str::to_owned),
+                source_vr: None,
+                version: Version::Rpm("7.0.1-1.1".parse().unwrap_or_else(|n| match n {})),
+                arch: None,
+                upstream: None,
+                slot: None,
+                provenance: Provenance::PackageDb,
+            }
+            .osv_name()
+            .to_owned()
+        };
+        let tumbleweed = Ecosystem::Opensuse(0);
+        for flavor in [
+            "kernel-default",
+            "kernel-default-base",
+            "kernel-kvmsmall",
+            "kernel-vanilla",
+            "kernel-64kb",
+            "kernel-lpae",
+            "kernel-pae",
+            "kernel-debug",
+            "kernel-zfcpdump",
+            "kernel-syzkaller",
+            "kernel-obs-build",
+        ] {
+            assert_eq!(named(tumbleweed, flavor, Some(flavor)), "kernel-source");
+            // Without a stated source the name itself is the flavor's.
+            assert_eq!(named(tumbleweed, flavor, None), "kernel-source");
+            // Leap files each flavor under its own name.
+            assert_eq!(named(Ecosystem::Opensuse(1601), flavor, None), flavor);
+        }
+        assert_eq!(
+            named(tumbleweed, "kernel-longterm-devel", Some("kernel-longterm")),
+            "kernel-source-longterm"
+        );
+        // Packages with no kernel in them, and other distributions, keep theirs.
+        for name in [
+            "kernel-docs",
+            "kernel-syms",
+            "kernel-firmware",
+            "dtb-aarch64",
+        ] {
+            assert_eq!(named(tumbleweed, name, Some(name)), name);
+        }
+        assert_eq!(
+            named(Ecosystem::Debian(13), "kernel-default", None),
+            "kernel-default"
+        );
     }
 
     #[test]

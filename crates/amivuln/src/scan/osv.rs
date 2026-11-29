@@ -98,7 +98,7 @@ async fn name_coverage(
         })
         .filter_map(|((_, p), _)| {
             let ecosystem = p.ecosystem.osv_ecosystem()?;
-            Some(((p.name.as_str(), ecosystem), p.ecosystem))
+            Some(((p.osv_name(), ecosystem), p.ecosystem))
         })
         .collect();
     let mut queries = Vec::new();

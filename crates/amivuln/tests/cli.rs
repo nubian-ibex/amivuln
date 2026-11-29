@@ -3425,6 +3425,128 @@ async fn a_new_leap_with_only_kernel_advisories_is_covered() {
     assert_eq!(v["complete"], true, "{v}");
 }
 
+/// OSV answering Tumbleweed's two kernel sources and one Leap package, each
+/// with one advisory under its own name only.
+async fn opensuse_kernel_osv() -> (MockServer, tempfile::TempDir) {
+    let advisories = [
+        (
+            "openSUSE:Tumbleweed",
+            "kernel-source",
+            "2099:0001",
+            "7.3.3-1.1",
+        ),
+        (
+            "openSUSE:Tumbleweed",
+            "kernel-source-longterm",
+            "2099:0002",
+            "6.18.16-1.1",
+        ),
+        (
+            "openSUSE:Leap 98.1",
+            "kernel-default",
+            "2099:0003",
+            "6.12.0-160100.8.1",
+        ),
+        // What the coverage probe finds when the kernel asked about is fixed.
+        ("openSUSE:Tumbleweed", "openssl-3", "2099:0004", "3.0.0-1.1"),
+    ];
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/querybatch"))
+        .respond_with(move |req: &wiremock::Request| {
+            let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let results: Vec<_> = asked
+                .get("queries")
+                .and_then(serde_json::Value::as_array)
+                .unwrap()
+                .iter()
+                .map(|q| {
+                    let found: Vec<_> = advisories
+                        .iter()
+                        .filter(|(eco, name, _, fixed)| {
+                            q.pointer("/package/ecosystem").unwrap() == eco
+                                && q.pointer("/package/name").unwrap() == name
+                                && q.get("version").unwrap() != fixed
+                                && q.get("version").unwrap() != "7.3.5-2.2"
+                        })
+                        .map(|(_, _, id, _)| serde_json::json!({"id": format!("openSUSE-SU-{id}-1")}))
+                        .collect();
+                    serde_json::json!({ "vulns": found })
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "results": results }))
+        })
+        .mount(&server)
+        .await;
+    for (eco, name, id, fixed) in advisories {
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/vulns/openSUSE-SU-{id}-1")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": format!("openSUSE-SU-{id}-1"),
+                "upstream": [format!("CVE-{}", id.replace(':', "-"))],
+                "affected": [{
+                    "package": {"name": name, "ecosystem": eco},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": fixed}]}]
+                }]
+            })))
+            .mount(&server)
+            .await;
+    }
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("cfg.toml"),
+        format!(
+            "[network]\nallow_insecure_http = true\n[sources.distro]\nurl = \"{}\"\n\
+             [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    (server, home)
+}
+
+/// Tumbleweed files kernel advisories under the source that ships the kernel
+/// tree, while each flavor comes from a `.nosrc.rpm` of its own name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tumbleweed_kernel_flavor_is_judged_by_its_kernel_source() {
+    let (_server, home) = opensuse_kernel_osv().await;
+    for (target, cve) in [
+        (
+            "pkg:rpm/opensuse/kernel-default@6.4.0-1.1?upstream=kernel-default-6.4.0-1.1.nosrc.rpm",
+            "CVE-2099-0001",
+        ),
+        (
+            "pkg:rpm/opensuse/kernel-longterm@6.12.1-1.1?upstream=kernel-longterm-6.12.1-1.1.nosrc.rpm",
+            "CVE-2099-0002",
+        ),
+        ("kernel-default@6.4.0-1.1", "CVE-2099-0001"),
+        ("kernel-longterm@6.12.1-1.1", "CVE-2099-0002"),
+    ] {
+        let (code, v) = ask_ubuntu(&home, "opensuse:tumbleweed", target).await;
+        assert_eq!(code, Some(0), "{target}: {v}");
+        assert_eq!(v["complete"], true, "{target}: {v}");
+        let findings = v["targets"][0]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{target}: {v}");
+        assert_eq!(findings[0]["id"], cve, "{target}: {v}");
+    }
+    // A build past the fix is clean, and its name alone does not make it unknown.
+    let (code, v) = ask_ubuntu(&home, "opensuse:tumbleweed", "kernel-default@7.3.5-2.2").await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["targets"][0]["findings"], serde_json::json!([]), "{v}");
+}
+
+/// A binary of a `.nosrc.rpm` source is asked about under that source.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binary_of_a_nosrc_source_is_judged_by_it() {
+    let (_server, home) = opensuse_kernel_osv().await;
+    let target = "pkg:rpm/opensuse/kernel-default-devel@6.12.0-160100.5.1\
+                  ?upstream=kernel-default-6.12.0-160100.5.1.nosrc.rpm";
+    let (code, v) = ask_ubuntu(&home, "opensuse:98.1", target).await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["id"], "CVE-2099-0003", "{v}");
+}
+
 /// OSV is asked about the source package at the source package's version.
 #[tokio::test(flavor = "multi_thread")]
 async fn osv_is_asked_the_source_version_of_a_deb_package() {

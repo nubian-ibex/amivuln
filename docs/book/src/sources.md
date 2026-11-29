@@ -82,7 +82,15 @@ How a target is identified, and what the data can and cannot show:
   source package's name (see the Using page). A `.nosrc.rpm` source, which
   openSUSE builds its kernels and Chromium from, names the source as any
   other. Only the security updates (`SUSE-SU`, `openSUSE-SU`) count,
-  and only CVEs that shipped a fix are visible. SUSE Linux Enterprise has its
+  and only CVEs that shipped a fix are visible. Leap's data names every kernel
+  flavor. Tumbleweed's names only the kernel sources, so the flavors
+  (`default`, `kvmsmall`, `vanilla`, `64kb`, `lpae`, `pae`, `debug`,
+  `zfcpdump`, `syzkaller`), `kernel-default-base` and `kernel-obs-build` are
+  judged by `kernel-source`, and `longterm` by `kernel-source-longterm`, at the
+  version they share with it (ADR-0015). Tumbleweed publishes little for
+  `longterm`: finding nothing for it says less than for the other flavors.
+  `kernel-docs`, `kernel-syms` and the device tree packages carry no advisory
+  there. SUSE Linux Enterprise has its
   own data and is not read yet.
 - **Gentoo.** The host is read from `/var/db/pkg` (nothing is run), and
   containers work. Data: the GLSAs in the host's own Portage tree
