@@ -362,12 +362,18 @@ impl HttpClient {
         &self,
         url: &str,
         query: bool,
-        build: impl Fn(&Client) -> reqwest::RequestBuilder,
+        build: impl Fn(&Client, &Url) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, HttpError> {
         let host = Self::endpoint(url);
-        if !self.config.allow_insecure && !url.starts_with("https://") {
-            return Err(HttpError::Refused(format!("{host} is not an https URL")));
-        }
+        // A parsed scheme is the check the security analysis can follow: the
+        // request is built from the URL that passed it, never from the
+        // caller's string again.
+        let url = match Url::parse(url) {
+            Ok(parsed) if parsed.scheme() == "https" || self.config.allow_insecure => parsed,
+            _ => {
+                return Err(HttpError::Refused(format!("{host} is not an https URL")));
+            }
+        };
         // The name of the circuit this call counts against.
         let endpoint = if query {
             format!("{host} queries")
@@ -391,7 +397,7 @@ impl HttpClient {
                 tokio::time::sleep(wait_for_slot).await;
             }
 
-            let (secret, sent) = self.send(url, build(&self.inner)).await;
+            let (secret, sent) = self.send(url.as_str(), build(&self.inner, &url)).await;
             match sent {
                 Ok(response) => {
                     let status = response.status();
@@ -423,7 +429,11 @@ impl HttpClient {
                         }
                         return Ok(response);
                     };
-                    match policy.next(attempt, retry_after.flatten(), jitter(url, attempt + 1)) {
+                    match policy.next(
+                        attempt,
+                        retry_after.flatten(),
+                        jitter(url.as_str(), attempt + 1),
+                    ) {
                         Next::Wait(wait) => {
                             tokio::time::sleep(wait).await;
                             attempt += 1;
@@ -446,7 +456,7 @@ impl HttpClient {
                     if query && e.is_timeout() && !e.is_connect() {
                         policy.retries = policy.retries.min(1);
                     }
-                    match policy.next(attempt, None, jitter(url, attempt + 1)) {
+                    match policy.next(attempt, None, jitter(url.as_str(), attempt + 1)) {
                         Next::Wait(wait) => {
                             tokio::time::sleep(wait).await;
                             attempt += 1;
@@ -470,9 +480,9 @@ impl HttpClient {
     pub async fn post_query(&self, url: &str, body: &str) -> Result<Response, HttpError> {
         let limit = self.config.timeout.max(self.config.query_timeout);
         let response = self
-            .execute(url, true, |client| {
+            .execute(url, true, |client, url| {
                 client
-                    .post(url)
+                    .post(url.clone())
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .timeout(limit)
                     .body(body.to_owned())
@@ -493,9 +503,9 @@ impl HttpClient {
         bearer: Option<&str>,
     ) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, false, |client| {
+            .execute(url, false, |client, url| {
                 let req = client
-                    .post(url)
+                    .post(url.clone())
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .body(body.to_owned());
                 if let Some(token) = bearer {
@@ -516,8 +526,8 @@ impl HttpClient {
     /// back to cached data.
     pub async fn get(&self, url: &str, validators: &Validators) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, false, |client| {
-                let mut req = client.get(url);
+            .execute(url, false, |client, url| {
+                let mut req = client.get(url.clone());
                 if let Some(etag) = &validators.etag {
                     req = req.header(IF_NONE_MATCH, etag);
                 }
@@ -536,7 +546,9 @@ impl HttpClient {
     ///
     /// See [`HttpError`]. Bodies above 4 GiB are refused.
     pub async fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, HttpError> {
-        let response = self.execute(url, false, |client| client.get(url)).await?;
+        let response = self
+            .execute(url, false, |client, url| client.get(url.clone()))
+            .await?;
         if !response.status().is_success() {
             return Err(HttpError::Status(response.status().as_u16()));
         }
