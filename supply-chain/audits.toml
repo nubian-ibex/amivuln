@@ -165,6 +165,12 @@ start = "2023-04-13"
 end = "2027-11-16"
 notes = "trusted by mozilla and bytecode-alliance"
 
+[[trusted.cvss]]
+criteria = "safe-to-deploy"
+user-id = 4556 # Dirkjan Ochtman (djc)
+start = "2025-08-29"
+end = "2027-11-30"
+
 [[trusted.derive_more]]
 criteria = "safe-to-deploy"
 user-id = 3797 # Jelte Fennema-Nio (JelteF)

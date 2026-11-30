@@ -1720,6 +1720,7 @@ async fn osv_advisories_stay_with_the_package_they_were_found_for() {
 
 /// Red Hat files kernel-rt under the nfv and realtime repositories only.
 #[tokio::test(flavor = "multi_thread")]
+// TODO(date): RHEL 9 ends in 2032; update the mock and --distro then.
 async fn rhel_real_time_kernel_is_judged_by_the_repository_that_ships_it() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -3525,6 +3526,8 @@ async fn a_rhel_10_without_a_minor_release_is_never_complete() {
 /// Rocky Linux files many advisories under the source package alone, so a
 /// package given without one cannot be called complete.
 #[tokio::test(flavor = "multi_thread")]
+// TODO(date): the release ends in 2032; move the mock and --distro to a
+// newer-than-the-table release then (the mock matches by prefix today).
 async fn a_rocky_package_without_its_source_is_never_complete() {
     let (server, home) = rhel10_osv().await;
     Mock::given(method("POST"))
@@ -3641,6 +3644,7 @@ async fn an_alma_10_result_is_never_complete() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+// TODO(date): release 10 ends in 2035; update the mock and --distro then.
 async fn a_rocky_10_result_is_a_complete_lower_bound() {
     let (_server, home) = el10_osv("Rocky Linux:10", true).await;
     let (code, v) = ask_ubuntu(
@@ -4738,9 +4742,11 @@ impl Hostile {
         );
     }
 
-    /// A scan for Fedora 43 that stays offline, with `args`.
+    /// A scan for Fedora 43 that stays offline, with `args`. The release is
+    /// newer than every date the table has, so the result never depends on
+    /// the day the suite runs.
     fn scan(&self, args: &[&str]) {
-        let mut full = vec!["--distro", "fedora:43", "--offline", "--color", "never"];
+        let mut full = vec!["--distro", "fedora:99", "--offline", "--color", "never"];
         if !args.contains(&"--config") {
             full.extend(["--config", &self.offline]);
         }
@@ -4893,7 +4899,7 @@ fn quoted_input_cannot_forge_a_line_of_an_error() {
         .unwrap()
         .env_clear()
         .env("HOME", dir.path())
-        .args(["--distro", "fedora:43", "--offline", "--sbom"])
+        .args(["--distro", "fedora:99", "--offline", "--sbom"])
         .arg(&sbom)
         .output()
         .unwrap();

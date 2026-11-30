@@ -147,6 +147,13 @@ user-id = 5946
 user-login = "jrmuizel"
 user-name = "Jeff Muizelaar"
 
+[[publisher.cvss]]
+version = "3.0.0"
+when = "2026-09-24"
+user-id = 4556
+user-login = "djc"
+user-name = "Dirkjan Ochtman"
+
 [[publisher.derive_more]]
 version = "2.1.1"
 when = "2025-12-22"
