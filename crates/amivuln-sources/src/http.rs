@@ -329,7 +329,7 @@ impl HttpClient {
     /// origin; the first value returned says that it did.
     async fn send(
         &self,
-        url: &str,
+        origin: &str,
         request: reqwest::RequestBuilder,
     ) -> (bool, Result<reqwest::Response, reqwest::Error>) {
         let mut request = match request.build() {
@@ -340,7 +340,7 @@ impl HttpClient {
         let mut secret = request.headers().contains_key(AUTHORIZATION)
             || (self.proxy_secret && request.url().scheme() == "http");
         if let (Some((name, value)), Some(key)) = (&self.key, &self.config.api_key)
-            && same_origin(url, &key.origin)
+            && same_origin(origin, &key.origin)
         {
             request.headers_mut().insert(name.clone(), value.clone());
             secret = true;
@@ -403,7 +403,7 @@ impl HttpClient {
                 tokio::time::sleep(wait_for_slot).await;
             }
 
-            let (secret, sent) = self.send(url.as_str(), build(&self.inner, &url)).await;
+            let (secret, sent) = self.send(&host, build(&self.inner, &url)).await;
             match sent {
                 Ok(response) => {
                     let status = response.status();
@@ -486,9 +486,9 @@ impl HttpClient {
     pub async fn post_query(&self, url: &str, body: &str) -> Result<Response, HttpError> {
         let limit = self.config.timeout.max(self.config.query_timeout);
         let response = self
-            .execute(url, true, |client, url| {
+            .execute(url, true, |client, checked| {
                 client
-                    .post(url.clone())
+                    .post(checked.clone())
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .timeout(limit)
                     .body(body.to_owned())
@@ -509,9 +509,9 @@ impl HttpClient {
         bearer: Option<&str>,
     ) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, false, |client, url| {
+            .execute(url, false, |client, checked| {
                 let req = client
-                    .post(url.clone())
+                    .post(checked.clone())
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .body(body.to_owned());
                 if let Some(token) = bearer {
@@ -532,8 +532,8 @@ impl HttpClient {
     /// back to cached data.
     pub async fn get(&self, url: &str, validators: &Validators) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, false, |client, url| {
-                let mut req = client.get(url.clone());
+            .execute(url, false, |client, checked| {
+                let mut req = client.get(checked.clone());
                 if let Some(etag) = &validators.etag {
                     req = req.header(IF_NONE_MATCH, etag);
                 }
@@ -553,7 +553,7 @@ impl HttpClient {
     /// See [`HttpError`]. Bodies above 4 GiB are refused.
     pub async fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, HttpError> {
         let response = self
-            .execute(url, false, |client, url| client.get(url.clone()))
+            .execute(url, false, |client, checked| client.get(checked.clone()))
             .await?;
         if !response.status().is_success() {
             return Err(HttpError::Status(response.status().as_u16()));
