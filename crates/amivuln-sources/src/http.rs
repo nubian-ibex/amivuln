@@ -345,8 +345,14 @@ impl HttpClient {
             request.headers_mut().insert(name.clone(), value.clone());
             secret = true;
         }
-        let transport = if secret { &self.secretive } else { &self.inner };
-        (secret, transport.execute(request).await)
+        // The transport that stays on the origin is the one a request with a
+        // secret goes through: the boolean only tells the caller which one
+        // ran, for the metric.
+        let response = {
+            let transport = if secret { &self.secretive } else { &self.inner };
+            transport.execute(request).await
+        };
+        (secret, response)
     }
 
     /// Sends one request for `url`, with the circuit breaker, the retry
