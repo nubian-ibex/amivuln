@@ -328,15 +328,12 @@ impl HttpClient {
     /// the key's own origin. A request that carries a secret goes through the
     /// transport that stays on the origin; the first value returned says that
     /// it did.
-    async fn send(
+    fn prepare(
         &self,
         at_origin: bool,
         request: reqwest::RequestBuilder,
-    ) -> (bool, Result<reqwest::Response, reqwest::Error>) {
-        let mut request = match request.build() {
-            Ok(request) => request,
-            Err(e) => return (false, Err(e)),
-        };
+    ) -> Result<(reqwest::Request, bool), reqwest::Error> {
+        let mut request = request.build()?;
         // A bearer token and the credentials of a URL are both in this header.
         let mut secret = request.headers().contains_key(AUTHORIZATION)
             || (self.proxy_secret && request.url().scheme() == "http");
@@ -344,14 +341,7 @@ impl HttpClient {
             request.headers_mut().insert(name.clone(), value.clone());
             secret = true;
         }
-        // The transport that stays on the origin is the one a request with a
-        // secret goes through: the boolean only tells the caller which one
-        // ran, for the metric.
-        let response = {
-            let transport = if secret { &self.secretive } else { &self.inner };
-            transport.execute(request).await
-        };
-        (secret, response)
+        Ok((request, secret))
     }
 
     /// Sends one request for `url`, with the circuit breaker, the retry
@@ -407,7 +397,15 @@ impl HttpClient {
                 .api_key
                 .as_ref()
                 .is_some_and(|key| same_origin(url.as_str(), &key.origin));
-            let (secret, sent) = self.send(at_origin, build(&self.inner, &url)).await;
+            let (request, secret) = match self.prepare(at_origin, build(&self.inner, &url)) {
+                Ok((request, secret)) => (request, secret),
+                Err(e) => return Err(HttpError::Network(error_chain(&e))),
+            };
+            let sent = if secret {
+                self.secretive.execute(request).await
+            } else {
+                self.inner.execute(request).await
+            };
             match sent {
                 Ok(response) => {
                     let status = response.status();
