@@ -488,7 +488,7 @@ impl HttpClient {
         let response = self
             .execute(url, true, |client, checked| {
                 client
-                    .post(checked.clone())
+                    .post(checked.as_str())
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .timeout(limit)
                     .body(body.to_owned())
@@ -511,7 +511,7 @@ impl HttpClient {
         let response = self
             .execute(url, false, |client, checked| {
                 let req = client
-                    .post(checked.clone())
+                    .post(checked.as_str())
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .body(body.to_owned());
                 if let Some(token) = bearer {
@@ -533,7 +533,7 @@ impl HttpClient {
     pub async fn get(&self, url: &str, validators: &Validators) -> Result<Response, HttpError> {
         let response = self
             .execute(url, false, |client, checked| {
-                let mut req = client.get(checked.clone());
+                let mut req = client.get(checked.as_str());
                 if let Some(etag) = &validators.etag {
                     req = req.header(IF_NONE_MATCH, etag);
                 }
