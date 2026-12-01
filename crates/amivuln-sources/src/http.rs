@@ -179,6 +179,17 @@ fn environment_proxy_has_credentials() -> bool {
 
 /// The HTTP client.
 #[derive(Debug, Clone)]
+/// The transport a request goes through. A secret rides only the one
+/// that stays on its origin.
+#[derive(PartialEq)]
+enum Transport {
+    /// The default.
+    Open,
+    /// Never redirected off the origin of the first URL.
+    OnOrigin,
+}
+
+#[derive(Debug)]
 pub struct HttpClient {
     inner: Client,
     /// Sends the requests that carry a secret.
@@ -332,7 +343,7 @@ impl HttpClient {
         &self,
         at_origin: bool,
         request: reqwest::RequestBuilder,
-    ) -> Result<(reqwest::Request, bool), reqwest::Error> {
+    ) -> Result<(reqwest::Request, Transport), reqwest::Error> {
         let mut request = request.build()?;
         // A bearer token and the credentials of a URL are both in this header.
         let mut secret = request.headers().contains_key(AUTHORIZATION)
@@ -341,7 +352,14 @@ impl HttpClient {
             request.headers_mut().insert(name.clone(), value.clone());
             secret = true;
         }
-        Ok((request, secret))
+        Ok((
+            request,
+            if secret {
+                Transport::OnOrigin
+            } else {
+                Transport::Open
+            },
+        ))
     }
 
     /// Sends one request for `url`, with the circuit breaker, the retry
@@ -397,14 +415,13 @@ impl HttpClient {
                 .api_key
                 .as_ref()
                 .is_some_and(|key| same_origin(url.as_str(), &key.origin));
-            let (request, secret) = match self.prepare(at_origin, build(&self.inner, &url)) {
-                Ok((request, secret)) => (request, secret),
+            let (request, transport) = match self.prepare(at_origin, build(&self.inner, &url)) {
+                Ok((request, transport)) => (request, transport),
                 Err(e) => return Err(HttpError::Network(error_chain(&e))),
             };
-            let sent = if secret {
-                self.secretive.execute(request).await
-            } else {
-                self.inner.execute(request).await
+            let sent = match transport {
+                Transport::OnOrigin => self.secretive.execute(request).await,
+                Transport::Open => self.inner.execute(request).await,
             };
             match sent {
                 Ok(response) => {
@@ -425,7 +442,7 @@ impl HttpClient {
                         self.record(&endpoint, true);
                         // The transport for secrets hands back a redirect it
                         // would not follow.
-                        if secret
+                        if transport == Transport::OnOrigin
                             && status.is_redirection()
                             && status != StatusCode::NOT_MODIFIED
                             && response.headers().contains_key(LOCATION)
