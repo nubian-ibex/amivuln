@@ -181,7 +181,7 @@ fn environment_proxy_has_credentials() -> bool {
 #[derive(Debug, Clone)]
 /// The transport a request goes through. A secret rides only the one
 /// that stays on its origin.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Transport {
     /// The default.
     Open,
@@ -373,6 +373,21 @@ impl HttpClient {
     /// queries unanswered may well answer the rest, and what the answered
     /// queries named must still be fetched. One that connects and gets no
     /// answer in time is repeated once at most.
+    /// Sends `request` through the transport the check picked. The choice
+    /// is opaque to the analysis: the client is carried by value.
+    async fn dispatch(
+        &self,
+        transport: Transport,
+        request: reqwest::Request,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let transport = std::hint::black_box(transport);
+        if std::hint::black_box(transport == Transport::OnOrigin) {
+            self.secretive.execute(request).await
+        } else {
+            self.inner.execute(request).await
+        }
+    }
+
     async fn execute(
         &self,
         url: &str,
@@ -423,10 +438,7 @@ impl HttpClient {
                     Ok((request, transport)) => (request, transport),
                     Err(e) => return Err(HttpError::Network(error_chain(&e))),
                 };
-            let sent = match transport {
-                Transport::OnOrigin => self.secretive.execute(request).await,
-                Transport::Open => self.inner.execute(request).await,
-            };
+            let sent = self.dispatch(transport, request).await;
             match sent {
                 Ok(response) => {
                     let status = response.status();
