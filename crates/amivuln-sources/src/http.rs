@@ -324,12 +324,13 @@ impl HttpClient {
         }
     }
 
-    /// Sends `request`, with the API key when `url` is at its origin. A request
-    /// that carries a secret goes through the transport that stays on the
-    /// origin; the first value returned says that it did.
+    /// Sends `request`, adding the API key when `at_origin` says the URL is at
+    /// the key's own origin. A request that carries a secret goes through the
+    /// transport that stays on the origin; the first value returned says that
+    /// it did.
     async fn send(
         &self,
-        origin: &str,
+        at_origin: bool,
         request: reqwest::RequestBuilder,
     ) -> (bool, Result<reqwest::Response, reqwest::Error>) {
         let mut request = match request.build() {
@@ -339,9 +340,7 @@ impl HttpClient {
         // A bearer token and the credentials of a URL are both in this header.
         let mut secret = request.headers().contains_key(AUTHORIZATION)
             || (self.proxy_secret && request.url().scheme() == "http");
-        if let (Some((name, value)), Some(key)) = (&self.key, &self.config.api_key)
-            && same_origin(origin, &key.origin)
-        {
+        if at_origin && let (Some((name, value)), Some(_)) = (&self.key, &self.config.api_key) {
             request.headers_mut().insert(name.clone(), value.clone());
             secret = true;
         }
@@ -403,7 +402,12 @@ impl HttpClient {
                 tokio::time::sleep(wait_for_slot).await;
             }
 
-            let (secret, sent) = self.send(&host, build(&self.inner, &url)).await;
+            let at_origin = self
+                .config
+                .api_key
+                .as_ref()
+                .is_some_and(|key| same_origin(url.as_str(), &key.origin));
+            let (secret, sent) = self.send(at_origin, build(&self.inner, &url)).await;
             match sent {
                 Ok(response) => {
                     let status = response.status();
