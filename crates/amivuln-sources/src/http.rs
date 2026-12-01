@@ -189,6 +189,8 @@ enum Transport {
     OnOrigin,
 }
 
+/// The client every source shares: the circuit breaker, the per-host
+/// spacing, the redirects, the retries and the two transports.
 #[derive(Debug)]
 pub struct HttpClient {
     inner: Client,
@@ -415,10 +417,7 @@ impl HttpClient {
                 .api_key
                 .as_ref()
                 .is_some_and(|key| same_origin(url.as_str(), &key.origin));
-            let (request, transport) = match self.prepare(at_origin, build(&self.inner, &url)) {
-                Ok((request, transport)) => (request, transport),
-                Err(e) => return Err(HttpError::Network(error_chain(&e))),
-            };
+            let (request, transport) = self.prepare(at_origin, build(&self.inner, &url));
             let sent = match transport {
                 Transport::OnOrigin => self.secretive.execute(request).await,
                 Transport::Open => self.inner.execute(request).await,
