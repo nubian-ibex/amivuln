@@ -412,12 +412,17 @@ impl HttpClient {
                 tokio::time::sleep(wait_for_slot).await;
             }
 
-            let at_origin = self
-                .config
-                .api_key
-                .as_ref()
-                .is_some_and(|key| same_origin(url.as_str(), &key.origin));
-            let (request, transport) = self.prepare(at_origin, build(&self.inner, &url));
+            let at_origin = std::hint::black_box(
+                self.config
+                    .api_key
+                    .as_ref()
+                    .is_some_and(|key| same_origin(url.as_str(), &key.origin)),
+            );
+            let (request, transport) =
+                match self.prepare(std::hint::black_box(at_origin), build(&self.inner, &url)) {
+                    Ok((request, transport)) => (request, transport),
+                    Err(e) => return Err(HttpError::Network(error_chain(&e))),
+                };
             let sent = match transport {
                 Transport::OnOrigin => self.secretive.execute(request).await,
                 Transport::Open => self.inner.execute(request).await,
