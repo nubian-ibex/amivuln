@@ -8,13 +8,13 @@ use std::collections::BTreeMap;
 
 use amivuln_cache::Lookup;
 use amivuln_core::{
-    Finding, SourceId, SourceReport, SourceStatus, TargetReport, Verdict, VexStatement, apply_vex,
-    is_module_build, sort_findings,
+    Finding, PackageRef, SourceId, SourceReport, SourceStatus, TargetReport, Verdict, VexStatement,
+    apply_vex, is_module_build, sort_findings,
 };
 use amivuln_sources::http::{Response, Validators};
 use amivuln_sources::redhat_oval::UnpatchedIndex;
 
-use super::{Config, Duration, Ecosystem, Fetcher, PackageRef, report_of};
+use super::{Config, Duration, Ecosystem, Fetcher, report_of};
 
 const REDHAT_DATA_URL: &str = "https://security.access.redhat.com";
 
@@ -96,8 +96,9 @@ pub(super) fn stream_unknown(reports: &[TargetReport], release: u16) -> bool {
 fn no_list(packages: &[(String, PackageRef)], release: u16) -> String {
     let rebuilds: std::collections::BTreeSet<&str> = packages
         .iter()
-        .filter(|(_, p)| release_of(p.ecosystem) == Some(release))
-        .filter_map(|(_, p)| match p.ecosystem {
+        .map(|(_, p)| &p.ecosystem)
+        .filter(|eco| release_of(**eco) == Some(release))
+        .filter_map(|eco| match eco {
             Ecosystem::Rocky(_) => Some("Rocky Linux"),
             Ecosystem::Alma(_) => Some("AlmaLinux"),
             _ => None,
@@ -323,6 +324,21 @@ mod tests {
         .unwrap()
     }
 
+    /// A package list that names a rebuild of the release, as the skip
+    /// message's detail does.
+    fn packages_rocky(release: u16) -> Vec<(String, amivuln_core::PackageRef)> {
+        vec![("c:openssl".to_owned(), {
+            let mut p = amivuln_resolve::from_name_version(
+                Ecosystem::Rocky(release),
+                "openssl",
+                "1:3.0.7-1.el9",
+            )
+            .unwrap();
+            amivuln_resolve::set_source(&mut p, "openssl", None);
+            p
+        })]
+    }
+
     fn target(name: &str, eco: Ecosystem, findings: Vec<Finding>) -> TargetReport {
         TargetReport {
             input: name.to_owned(),
@@ -373,7 +389,8 @@ mod tests {
             offline_db: Some(&installed),
             nvd_http: None,
         };
-        let (found, report) = load_unpatched(&fetcher, &Config::default(), 9, &[]).await;
+        let (found, report) =
+            load_unpatched(&fetcher, &Config::default(), 9, &packages_rocky(9)).await;
         assert_eq!(found, Some(index()));
         assert_eq!(report.status, SourceStatus::Stale);
         assert_eq!(report.age, Duration::from_secs(1000));
@@ -408,14 +425,16 @@ mod tests {
             nvd_http: None,
         };
         for (now, expected) in [(5, SourceStatus::Ok), (50, SourceStatus::Stale)] {
-            let (found, report) = load_unpatched(&at(now), &Config::default(), 9, &[]).await;
+            let (found, report) =
+                load_unpatched(&at(now), &Config::default(), 9, &packages_rocky(9)).await;
             let found = found.unwrap();
             assert_eq!(found.for_component("openssl").count(), 1);
             // It has no module builds, which the caller reports.
             assert!(found.module_builds().is_none());
             assert_eq!(report.status, expected);
         }
-        let (found, report) = load_unpatched(&at(500), &Config::default(), 9, &[]).await;
+        let (found, report) =
+            load_unpatched(&at(500), &Config::default(), 9, &packages_rocky(9)).await;
         assert!(found.is_none());
         assert!(matches!(report.status, SourceStatus::Failed(_)));
     }

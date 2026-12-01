@@ -41,6 +41,13 @@ in [Data sources](sources.md#releases-past-their-support). Turning
 `sources.distro.required` or `policy.fail_on_incomplete` off accepts it, and
 accepts a real outage too.
 
+A distribution release past its support fails its source the same way, with the
+release and the date in the detail, because newer security fixes may be missing
+from the data. The findings are still listed. Upgrade the release; the dates are
+in [Data sources](sources.md#releases-past-their-support). Turning
+`sources.distro.required` or `policy.fail_on_incomplete` off accepts it, and
+accepts a real outage too.
+
 ## Severity
 
 The severity is the one the data states, the distribution's own first:
@@ -452,6 +459,12 @@ source is incomplete. OSV queries have a circuit breaker of their own, so
 failing queries never keep an advisory from being fetched. With the defaults, an
 endpoint that connects and stays silent is given up on after about 90 s, and one
 that does not connect after about 30 s.
+||||||| 813e089
+circuit breaker and is skipped for the remainder of a run (`cooldown`, 30 s by
+default), so a dead mirror does not stall the scan. A slow host can be slowed
+down deliberately with `min_interval`, which spaces requests to the same host
+(for example `"100ms"`).
+
 
 The fallback order is: primary endpoint, then mirrors, then the cache, then
 the installed offline database (see the offline database section), then failure. `sources` in

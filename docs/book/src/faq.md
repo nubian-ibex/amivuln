@@ -28,6 +28,9 @@ wrong, for example because Fedora moved it, update amivuln or open an issue.
 names the installed kernel packages: no GLSA has covered a kernel since 2004, so
 nothing can be said about them. The findings of the other packages are as usual.
 Follow the kernel's own security releases for them.
+||||||| 813e089
+mirror with `sources.distro.url`. The exit code is 2 on purpose.
+
 
 **Why is a package "unverified"?** The distribution has no statement about it.
 It is listed apart and does not fail a build unless you pass `--strict`.

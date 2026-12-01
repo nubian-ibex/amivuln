@@ -352,6 +352,12 @@ source est incomplète. Les requêtes OSV ont leur propre disjoncteur : des
 requêtes en échec n'empêchent jamais de télécharger un avis. Avec les valeurs par
 défaut, un point d'accès qui accepte la connexion et reste muet est abandonné
 après environ 90 s, et un qui ne se connecte pas après environ 30 s.
+||||||| 813e089
+disjoncteur par point d'accès et est ignoré pour le reste d'une exécution
+(`cooldown`, 30 s par défaut), si bien qu'un miroir mort ne bloque pas
+l'analyse. Un hôte lent peut être ralenti volontairement avec `min_interval`,
+qui espace les requêtes vers le même hôte (par exemple `"100ms"`).
+
 
 L'ordre de repli est : point d'accès principal, puis miroirs, puis le cache,
 puis la base hors ligne installée (voir la section sur la base hors ligne), puis

@@ -212,6 +212,12 @@ pub fn parse_first_page(bytes: &[u8]) -> Result<Vec<String>, OsvError> {
         .collect())
 }
 
+/// The record Ubuntu files under a CVE id (`UBUNTU-CVE-*`).
+#[must_use]
+pub fn ubuntu_record_id(cve: &str) -> Option<String> {
+    crate::is_cve_id(cve).then(|| format!("UBUNTU-{cve}"))
+}
+
 /// Accepts `DEBIAN-CVE-...`/`UBUNTU-CVE-...`/`ALPINE-CVE-...`, the Debian and
 /// Ubuntu advisory ids `DSA-N-N`, `DLA-N-N` and `USN-N-N`, and the Rocky/Alma
 /// errata ids `RLSA-YYYY:NNNN` and `ALSA-YYYY:NNNN`, the Red Hat ids
@@ -441,17 +447,8 @@ fn package_urgencies(raw: &RawVuln, ecosystem: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The id of the record Ubuntu files under a CVE itself; `None` for anything
-/// that is not a CVE id, which must not reach a URL.
-#[must_use]
-pub fn ubuntu_record_id(cve: &str) -> Option<String> {
-    crate::is_cve_id(cve).then(|| format!("UBUNTU-{cve}"))
-}
-
-/// Ubuntu's priority of `cve`, from the record Ubuntu files under the CVE
-/// itself (`UBUNTU-CVE-*`). Nothing else of it is for the caller: the record
-/// may name no entry for the release asked about, so it judges no package.
-/// `None` for a withdrawn record, another one, or one that states no priority.
+/// The priority of one CVE's record Ubuntu files under the CVE id: `None` for
+/// a withdrawn record, another one, or one that states no priority.
 ///
 /// # Errors
 ///
@@ -684,14 +681,8 @@ impl OsvData {
             .map(|e| e.fixes.as_slice())
     }
 
-    /// Rates a CVE no advisory here rates; it changes nothing else about it.
-    pub fn rate(&mut self, cve: &str, severity: &str) {
-        self.ratings.insert(cve.to_owned(), severity.to_owned());
-    }
-
-    /// The most severe textual severity of a CVE as it concerns `package`.
-    /// What an advisory states goes first, then the rating given by
-    /// [`Self::rate`], and only then a CVSS 4 rating.
+    /// The most severe textual severity recorded for a CVE as it concerns
+    /// `package`, when any.
     #[must_use]
     pub fn severity_for(&self, cve: &str, package: &str) -> Option<&str> {
         let version_4 = || {
@@ -721,6 +712,10 @@ impl OsvData {
         }))
     }
 
+    /// Rates a CVE no advisory here rates; it changes nothing else about it.
+    pub fn rate(&mut self, cve: &str, severity: &str) {
+        self.ratings.insert(cve.to_owned(), severity.to_owned());
+    }
     /// The earliest fix published for a CVE, when any.
     #[must_use]
     pub fn fix_for(&self, cve: &str) -> Option<&str> {
