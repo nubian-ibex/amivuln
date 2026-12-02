@@ -177,8 +177,6 @@ fn environment_proxy_has_credentials() -> bool {
         .any(|name| std::env::var(name).is_ok_and(|proxy| proxy.contains('@')))
 }
 
-/// The HTTP client.
-#[derive(Debug, Clone)]
 /// The transport a request goes through. A secret rides only the one
 /// that stays on its origin.
 #[derive(Clone, Copy, PartialEq)]
@@ -189,12 +187,12 @@ enum Transport {
     OnOrigin,
 }
 
-/// The client every source shares: the circuit breaker, the per-host
-/// spacing, the redirects, the retries and the two transports.
-#[derive(Debug)]
+/// The HTTP client.
+#[derive(Debug, Clone)]
 pub struct HttpClient {
+    /// The default transport (no secret) and the one that stays on the
+    /// origin of a request that carries one.
     inner: Client,
-    /// Sends the requests that carry a secret.
     secretive: Client,
     /// The API key as the header it travels in.
     key: Option<(HeaderName, HeaderValue)>,
@@ -204,7 +202,6 @@ pub struct HttpClient {
     breakers: std::sync::Arc<Mutex<Breakers>>,
     limiter: std::sync::Arc<Mutex<Limiter>>,
 }
-
 /// An error and the causes under it, joined: reqwest's own text for a client
 /// that cannot be built is just "builder error", and the reason (no CA
 /// certificates on a minimal container, for one) is in the source.
