@@ -385,6 +385,15 @@ impl HttpClient {
         }
     }
 
+    /// The parsed URL a request may use: either https or explicitly allowed
+    /// by the configuration. Anything else is refused.
+    fn https_or_allowed(url: &str, allow_insecure: bool) -> Result<Url, ()> {
+        match Url::parse(url) {
+            Ok(parsed) if parsed.scheme() == "https" || allow_insecure => Ok(parsed),
+            _ => Err(()),
+        }
+    }
+
     async fn execute(
         &self,
         url: &str,
@@ -395,12 +404,8 @@ impl HttpClient {
         // A parsed scheme is the check the security analysis can follow: the
         // request is built from the URL that passed it, never from the
         // caller's string again.
-        let url = match Url::parse(url) {
-            Ok(parsed) if parsed.scheme() == "https" || self.config.allow_insecure => parsed,
-            _ => {
-                return Err(HttpError::Refused(format!("{host} is not an https URL")));
-            }
-        };
+        let url = Self::https_or_allowed(url, self.config.allow_insecure)
+            .map_err(|_| HttpError::Refused(format!("{host} is not an https URL")))?;
         // The name of the circuit this call counts against.
         let endpoint = if query {
             format!("{host} queries")
