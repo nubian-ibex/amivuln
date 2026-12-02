@@ -405,7 +405,7 @@ impl HttpClient {
         // request is built from the URL that passed it, never from the
         // caller's string again.
         let url = Self::https_or_allowed(url, self.config.allow_insecure)
-            .map_err(|_| HttpError::Refused(format!("{host} is not an https URL")))?;
+            .map_err(|()| HttpError::Refused(format!("{host} is not an https URL")))?;
         // The name of the circuit this call counts against.
         let endpoint = if query {
             format!("{host} queries")
