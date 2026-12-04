@@ -68,7 +68,7 @@ jobs:
       - name: Export the cache directory
         run: |
           mkdir -p out-bundle
-          cp -rp /__w/amivuln/cache out-bundle
+          cp -a /__w/amivuln/cache out-bundle
           find out-bundle -type f | head
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
