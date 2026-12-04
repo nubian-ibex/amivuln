@@ -7,7 +7,7 @@
 - `amivuln cve CVE-ID...`: is this host affected? Exit 1 when it is.
 - `amivuln pending`: the updates that close the most risk, ranked.
 - `amivuln services`: check the package behind every running systemd service.
-- `amivuln restart`: processes that still run files an update replaced. Exit 1 when a restart is needed.
+- `amivuln restart`: processes that still run files an update replaced. Exit 1 when a restart is needed, 3 when none was found but not every process could be inspected (run it as root).
 - `amivuln config show | init [--path FILE] | validate`
 - `amivuln cache info | clear`
 - `amivuln completions bash|zsh|fish|elvish|powershell`
@@ -19,6 +19,7 @@
 ## Options
 
 - `-f, --format`: `summary`, `detail`, `json`, `sarif`, `markdown`, `csv`, `prometheus`, `cyclonedx` or `openvex`
+- `[general] timeout = "10s"`: limit of each request and of connecting; an OSV query waits at least 45 s for its answer (see Resilient networks in the guide)
 - `[network] retries = 2`: retry attempts per failing call; `cooldown = "30s"`: breaker pause; `min_interval`: optional per-host spacing
 - `--output FILE`: write the result to FILE instead of stdout; the file is replaced atomically through a rename
 - `--fail-on`: `none`, `low`, `medium`, `high`, `critical` or `kev`
@@ -30,7 +31,7 @@
 - `--distro fedora:NN|arch|debian:NN|ubuntu:NN.NN|alpine:N.NN|opensuse:NN.N|opensuse:tumbleweed|gentoo|rhel:N[.M]|rocky:N|alma:N`: treat the host as this distribution
 - `--baseline FILE`: a previous `-f json` report; only findings absent from it violate `--fail-on`
 - `--pid PID`: check the executable of a running process (repeatable); a process that is gone, unreadable or whose executable was replaced on disk is reported as unresolved
-- `--sbom FILE`: check the OS packages of a CycloneDX JSON SBOM (rpm, deb, apk and alpm purls); other components are listed as unresolved, one entry per purl type
+- `--sbom FILE`: check the OS packages of a CycloneDX JSON SBOM (rpm, deb, apk and alpm purls); other components are listed as unresolved, one entry per purl type. A purl whose namespace or `distro` qualifier is another distribution or release than `--distro` (or the host) is an error, in a package list too (see The release a purl states in the guide)
 - `--vex FILE`: an `OpenVEX` document; a `not_affected` statement overrides the verdict and shows the author and justification
 - `--kernel`: also check the kernel that is running, whatever else is installed (see the guide)
 - `--explain`: under each finding of the detail output, say in plain words why it is reported (templates over the run's own data; no model, nothing sent)
@@ -49,11 +50,31 @@
 - 0: finished, nothing at or above `--fail-on`
 - 1: finished, findings at or above `--fail-on`
 - 2: incomplete: a required source was unavailable or cannot answer completely, for example for a distribution release past its support
+- 3: a target or another input could not be resolved or checked
+||||||| 813e089
+- 2: incomplete: a required source was unavailable
+- 3: a target could not be resolved
+
 - 3: a target could not be resolved
 - 64: usage or configuration error
 - 70: internal error
 
-When several apply, the precedence is 70, 64, 2, 3, 1, 0.
+When several apply, the precedence is 70, 64, 2, 3, 1, 0. `restart` is the
+exception: it exits 1 when it found a process to restart, whatever else it could
+not inspect.
+
+An input that could not be checked (a target, a container, an empty list, a
+component of an SBOM, the package database, a process) always makes the result
+incomplete: `complete` is `false`, the output names the input, and every command
+exits 3, except that `services` does not fail for a running service no package
+owns, as long as another one was checked. `fail_on_incomplete = false` silences
+exit 2 only.
+
+`cve` and `pending` take their inputs from `--packages-from`, `--sbom`,
+`--container`, `--kernel` and `--flatpak`; `restart` reads only the processes of
+the host, and `mcp` takes the inputs of each tool call. A command given an input
+it does not read (`--package`, `--purl`, `--file`, `--pid`, and for `restart`
+and `mcp` the others too, with `--distro` for `mcp`) is a usage error.
 
 ## JSON output (schema version 1)
 
@@ -79,6 +100,10 @@ When several apply, the precedence is 70, 64, 2, 3, 1, 0.
   "unresolved": []
 }
 ```
+
+`summary.low` counts the affected findings of low and of unknown severity.
+`summary.unknown` is present only when some are unknown, and says how many of
+`low` they are. It is an additive field of schema version 1.
 
 `distro_status.vendor_state` is present only when a vendor list of unfixed CVEs (Red Hat's, on RHEL) says why there is no fix: `Affected`, `Fix deferred`, `Will not fix` or `Out of support scope`. It is an additive field of schema version 1.
 

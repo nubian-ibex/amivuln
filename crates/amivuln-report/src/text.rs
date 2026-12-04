@@ -119,7 +119,7 @@ fn write_target_header(out: &mut dyn Write, t: &TargetReport) -> io::Result<()> 
 fn write_counts(out: &mut dyn Write, opts: RenderOptions, s: &Summary) -> io::Result<()> {
     write!(
         out,
-        "  {} {}   {} {}   {} {}   {} {}   KEV {}",
+        "  {} {}   {} {}   {} {}   {} {}",
         severity_label(opts, Severity::Critical),
         s.critical,
         severity_label(opts, Severity::High),
@@ -127,9 +127,17 @@ fn write_counts(out: &mut dyn Write, opts: RenderOptions, s: &Summary) -> io::Re
         severity_label(opts, Severity::Medium),
         s.medium,
         severity_label(opts, Severity::Low),
-        s.low,
-        s.kev
+        s.rated_low()
     )?;
+    if s.unknown > 0 {
+        write!(
+            out,
+            "   {} {}",
+            severity_label(opts, Severity::Unknown),
+            s.unknown
+        )?;
+    }
+    write!(out, "   KEV {}", s.kev)?;
     if let Some(e) = s.epss_max {
         write!(out, "   EPSS max {e:.2}")?;
     }
@@ -163,25 +171,7 @@ fn write_fix(out: &mut dyn Write, t: &TargetReport) -> io::Result<()> {
 
 fn write_footer(out: &mut dyn Write, opts: RenderOptions, r: &RunReport) -> io::Result<()> {
     writeln!(out)?;
-    for u in &r.unresolved {
-        writeln!(
-            out,
-            "{} {}: {}",
-            paint(opts, "1;31", &tr("footer.unresolved")),
-            sanitize_terminal(&u.input),
-            sanitize_terminal(&u.reason)
-        )?;
-    }
-    for s in &r.sources {
-        let detail = match &s.status {
-            SourceStatus::Failed(why) | SourceStatus::Skipped(why) => {
-                format!(" ({})", sanitize_terminal(why))
-            }
-            _ => String::new(),
-        };
-        writeln!(out, "{}", source_line(s, &detail))?;
-    }
-    write_result(out, opts, r.complete)
+    write_sources_footer(out, opts, &r.sources, &r.unresolved, r.complete)
 }
 
 /// One `source ...` line of the footer.
@@ -206,12 +196,22 @@ fn source_line(s: &amivuln_core::SourceReport, detail: &str) -> String {
 }
 
 /// The last line: complete, or a warning that the result may hide something.
-fn write_result(out: &mut dyn Write, opts: RenderOptions, complete: bool) -> io::Result<()> {
+fn write_result(
+    out: &mut dyn Write,
+    opts: RenderOptions,
+    sources: &[amivuln_core::SourceReport],
+    complete: bool,
+) -> io::Result<()> {
     if complete {
-        writeln!(out, "{}", tr("footer.complete"))
-    } else {
-        writeln!(out, "{}", paint(opts, "1;31", &tr("footer.incomplete")))
+        return writeln!(out, "{}", tr("footer.complete"));
     }
+    // With every required source answering, what is missing is an input.
+    let message = if amivuln_core::is_complete(sources) {
+        tr("footer.incomplete_input")
+    } else {
+        tr("footer.incomplete")
+    };
+    writeln!(out, "{}", paint(opts, "1;31", &message))
 }
 
 fn is_clean(t: &TargetReport) -> bool {
@@ -299,7 +299,7 @@ fn write_finding(
         tr_args(
             "finding.kev",
             &[
-                ("added", &k.added),
+                ("added", &sanitize_terminal(&k.added)),
                 (
                     "ransomware",
                     &if k.ransomware {
@@ -405,12 +405,23 @@ pub fn render_detail(r: &RunReport, opts: RenderOptions, out: &mut dyn Write) ->
     write_footer(out, opts, r)
 }
 
+/// The inputs that were not checked, the sources and the result line.
 fn write_sources_footer(
     out: &mut dyn Write,
     opts: RenderOptions,
     sources: &[amivuln_core::SourceReport],
+    unresolved: &[amivuln_core::Unresolved],
     complete: bool,
 ) -> io::Result<()> {
+    for u in unresolved {
+        writeln!(
+            out,
+            "{} {}: {}",
+            paint(opts, "1;31", &tr("footer.unresolved")),
+            sanitize_terminal(&u.input),
+            sanitize_terminal(&u.reason)
+        )?;
+    }
     for s in sources {
         let detail = match &s.status {
             SourceStatus::Failed(why) | SourceStatus::Skipped(why) => {
@@ -420,7 +431,7 @@ fn write_sources_footer(
         };
         writeln!(out, "{}", source_line(s, &detail))?;
     }
-    write_result(out, opts, complete)
+    write_result(out, opts, sources, complete)
 }
 
 /// `amivuln pending`: the updates that close the most risk first.
@@ -434,7 +445,12 @@ pub fn render_pending(
     out: &mut dyn Write,
 ) -> io::Result<()> {
     if r.updates.is_empty() {
-        writeln!(out, "{}", tr("pending.none"))?;
+        let message = if r.unresolved.is_empty() {
+            tr("pending.none")
+        } else {
+            tr("pending.none_partial")
+        };
+        writeln!(out, "{message}")?;
     } else {
         let closed: usize = r.updates.iter().map(|u| u.closes.len()).sum();
         let kev: usize = r.updates.iter().map(|u| u.kev).sum();
@@ -491,7 +507,7 @@ pub fn render_pending(
         )?;
     }
     writeln!(out)?;
-    write_sources_footer(out, opts, &r.sources, r.complete)
+    write_sources_footer(out, opts, &r.sources, &r.unresolved, r.complete)
 }
 
 /// `amivuln cve`: what each queried CVE means for this host.
@@ -538,11 +554,18 @@ pub fn render_cve(
             CveState::NotAffected => {
                 writeln!(out, "{}", tr_args("cve.not_affected", &[("id", &id)]))?;
             }
-            CveState::Unknown => writeln!(out, "{}", tr_args("cve.unknown", &[("id", &id)]))?,
+            CveState::Unknown => {
+                let message = if r.unresolved.is_empty() {
+                    tr_args("cve.unknown", &[("id", &id)])
+                } else {
+                    tr_args("cve.unchecked", &[("id", &id)])
+                };
+                writeln!(out, "{message}")?;
+            }
         }
     }
     writeln!(out)?;
-    write_sources_footer(out, opts, &r.sources, r.complete)
+    write_sources_footer(out, opts, &r.sources, &r.unresolved, r.complete)
 }
 
 /// `amivuln restart`: what still runs replaced files.
@@ -619,6 +642,9 @@ pub fn render_restart(
             "{}",
             tr_args("restart.unreadable", &[("n", &r.unreadable)])
         )?;
+    }
+    if !r.is_complete() {
+        writeln!(out, "{}", paint(opts, "1;31", &tr("restart.incomplete")))?;
     }
     Ok(())
 }
@@ -716,6 +742,46 @@ mod tests {
     use super::fixtures::report;
     use super::*;
 
+    /// A finding no data rates is not shown as a low one. The JSON `low` count
+    /// keeps including it, with the number of them beside it.
+    #[test]
+    fn unrated_findings_are_counted_apart() {
+        let opts = RenderOptions::default();
+        let rendered = |r: &RunReport| {
+            let mut text = Vec::new();
+            render_summary(r, opts, &mut text).unwrap();
+            let mut markdown = Vec::new();
+            crate::other::render_markdown(r, &mut markdown).unwrap();
+            let mut json = Vec::new();
+            crate::json::render_json(r, &mut json).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            (
+                String::from_utf8(text).unwrap(),
+                String::from_utf8(markdown).unwrap(),
+                json["targets"][0]["summary"].clone(),
+            )
+        };
+        let mut r = report(true);
+        let (text, markdown, summary) = rendered(&r);
+        assert!(text.contains("LOW 1   KEV 1"), "{text}");
+        assert!(!text.contains("UNKNOWN"), "{text}");
+        assert!(markdown.contains("1 low);"), "{markdown}");
+        assert_eq!(summary["low"], 1);
+        assert_eq!(summary.get("unknown"), None);
+
+        r.targets[0].findings.push(Finding::new(
+            "CVE-0000-0004",
+            Severity::Unknown,
+            Verdict::Affected { fixed_in: None },
+        ));
+        let (text, markdown, summary) = rendered(&r);
+        assert!(text.contains("LOW 1   UNKNOWN 1   KEV 1"), "{text}");
+        assert!(markdown.contains("Affected: 3 "), "{markdown}");
+        assert!(markdown.contains("1 low, 1 unknown);"), "{markdown}");
+        assert_eq!(summary["low"], 2);
+        assert_eq!(summary["unknown"], 1);
+    }
+
     #[test]
     fn a_release_keeps_its_leading_zero_in_the_label() {
         assert_eq!(ecosystem_label(Ecosystem::Ubuntu(2404)), "Ubuntu 24.04");
@@ -772,6 +838,24 @@ mod tests {
     fn incomplete_result_is_loud() {
         let out = render(render_summary, &report(false), false);
         assert!(out.contains("result: INCOMPLETE"), "{out}");
+    }
+
+    /// The last line says why the result is incomplete: a failed source, or an
+    /// input that was not checked.
+    #[test]
+    fn the_result_line_names_what_is_missing() {
+        let input = render(render_summary, &report(false), false);
+        assert!(
+            input.contains("result: INCOMPLETE (an input could not be checked)"),
+            "{input}"
+        );
+        let mut r = report(false);
+        r.sources[0].status = SourceStatus::Failed("down".into());
+        let source = render(render_summary, &r, false);
+        assert!(
+            source.contains("result: INCOMPLETE (a required source failed)"),
+            "{source}"
+        );
     }
 
     #[test]

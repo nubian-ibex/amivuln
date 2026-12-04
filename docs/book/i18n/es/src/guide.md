@@ -277,8 +277,13 @@ user_agent_suffix = "team-sre"
 `ca_file` añade raíces de confianza a las incorporadas (PEM, como máximo
 1 MiB). `user_agent_suffix` se añade al `User-Agent` y es el único texto
 específico del host que puede salir de la máquina, solo cuando usted lo define.
-La URL de un proxy puede llevar credenciales; amivuln nunca la imprime. Para
-usar en su lugar un espejo interno, defina `sources.<name>.url`.
+Para usar en su lugar un espejo interno, defina `sources.<name>.url`.
+
+Una URL de proxy o de fuente puede llevar credenciales. amivuln las envía a ese
+servidor y las oculta, junto con cualquier query, dondequiera que muestre la
+URL, incluido `config show`; de un webhook muestra solo el host. Un secreto
+escrito en la ruta de una URL de proxy o de fuente no se reconoce como tal, así
+que no lo ponga ahí.
 
 ## Para agentes de IA: el servidor MCP
 
@@ -331,6 +336,26 @@ detiene el análisis. Un host lento puede ralentizarse a propósito con
 `min_interval`, que espacia las solicitudes al mismo host (por ejemplo
 `"100ms"`).
 
+`[general] timeout` (por defecto `10s`) limita cada solicitud y el tiempo para
+conectar. La consulta a OSV (`/v1/querybatch`) espera la respuesta al menos
+45 s, porque OSV trabaja hasta unos 20 s en un solo paquete fuente: `linux` de
+Ubuntu tarda más o menos eso. Un `timeout` mayor también se aplica a la
+consulta; uno menor no acorta esa espera. Una consulta sin respuesta a tiempo se
+repite como máximo una vez (ninguna con `retries = 0`), y las preguntas que
+comprueban si las respuestas están completas pasan a hacerse solo a la caché.
+Los avisos que citan las respuestas recibidas se siguen descargando. Donde falta
+una respuesta, la caché o la base de datos sin conexión la sustituye, y sin
+ellas la fuente queda incompleta. Las consultas a OSV tienen su propio
+cortacircuitos, así que las consultas que fallan nunca impiden descargar un
+aviso. Con los valores por defecto, un endpoint que conecta y no contesta se
+abandona tras unos 90 s, y uno que no conecta, tras unos 30 s.
+||||||| 813e089
+endpoint y se omite durante el resto de la ejecución (`cooldown`, 30 s por
+defecto), de modo que un espejo caído no detiene el análisis. Un host lento
+puede ralentizarse a propósito con `min_interval`, que espacia las solicitudes
+al mismo host (por ejemplo `"100ms"`).
+
+
 El orden de respaldo es: endpoint principal, luego los espejos, luego la caché,
 luego la base de datos sin conexión instalada (vea la sección de la base de
 datos sin conexión) y, por último, el fallo. `sources` en toda salida dice cuál
@@ -374,6 +399,12 @@ fuentes como `stale`, de modo que un host aislado de la red produce los mismos
 formatos de informe con códigos de salida que siguen respetando `--fail-on`.
 `amivuln db verify` sale con 65 cuando un archivo ha sido manipulado; un
 `db pull` regresivo también sale con 65.
+
+Ni las claves de la caché ni la base de datos guardan las credenciales ni la
+query de una URL de fuente. Las versiones hasta la 1.3.1 las escribían allí:
+genere de nuevo esa base con una versión más reciente y sustituya los secretos de
+cualquiera que se haya entregado. `amivuln cache clear` los elimina de la
+caché.
 
 La firma deliberadamente no está incorporada: genere la clave del proyecto con
 la herramienta `minisign` y firme fuera de amivuln
@@ -486,7 +517,9 @@ correspondencia CPE está seleccionada a mano (`nginx` corresponde a
 `f5:nginx`, `curl` a `haxx:curl`); un producto que la tabla no cubre se omite.
 La fuente es opcional (`sources.nvd.required = false` por defecto), así que un
 fallo no hace que el resultado sea incompleto. La clave de API opcional sube el
-límite de tasa de 5 a 50 solicitudes cada 30 segundos.
+límite de tasa de 5 a 50 solicitudes cada 30 segundos. La clave se envía solo a
+`services.nvd.nist.gov`: cuando `url` indica otra dirección, incluso un espejo,
+la clave no se envía, y una ejecución con `--flatpak` lo avisa.
 
 ```toml
 [sources.nvd]

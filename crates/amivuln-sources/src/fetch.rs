@@ -122,7 +122,7 @@ pub async fn fetch_cached_body(
     };
 
     let response = match body {
-        Some(body) => http.post(url, body).await,
+        Some(body) => http.post_query(url, body).await,
         None => http.get(url, &validators).await,
     };
     match response {
@@ -150,29 +150,59 @@ pub async fn fetch_cached_body(
             // A 304 we never asked for: treat as a protocol failure.
             _ => Err(HttpError::Status(304).into()),
         },
-        Err(err) => {
-            if let Lookup::Stale(e) = lookup {
-                return Ok(Fetched {
-                    age: age(now, e.fetched_at),
-                    body: e.body,
-                    status: SourceStatus::Stale,
-                });
-            }
-            // Fallback hierarchy, last step: when nothing online answers, the
-            // installed offline database may still hold the body.
-            if let Some(db) = offline_db
-                && let Ok(Lookup::Fresh(e) | Lookup::Stale(e) | Lookup::Expired(e)) =
-                    db.get(key, now, policy)
-            {
-                return Ok(Fetched {
-                    age: age(now, e.fetched_at),
-                    body: e.body,
-                    status: SourceStatus::Stale,
-                });
-            }
-            Err(err.into())
-        }
+        Err(err) => fall_back(ctx, key, lookup, err),
     }
+}
+
+/// What [`fetch_cached_body`] would give for `key` after a request that failed
+/// with `err`, without sending one: for a request not worth repeating.
+///
+/// # Errors
+///
+/// [`FetchError::Unavailable`] when no cached copy is within `stale_max_age`.
+pub fn fetch_after_failure(
+    ctx: &FetchCtx<'_>,
+    key: &str,
+    err: HttpError,
+) -> Result<Fetched, FetchError> {
+    match ctx.cache.get(key, ctx.now, ctx.policy)? {
+        Lookup::Fresh(e) => Ok(Fetched {
+            age: age(ctx.now, e.fetched_at),
+            body: e.body,
+            status: SourceStatus::Ok,
+        }),
+        lookup => fall_back(ctx, key, lookup, err),
+    }
+}
+
+/// The copy that stands in for a failed request: the stale cache entry, else
+/// the installed offline database, else the error.
+fn fall_back(
+    ctx: &FetchCtx<'_>,
+    key: &str,
+    lookup: Lookup,
+    err: HttpError,
+) -> Result<Fetched, FetchError> {
+    if let Lookup::Stale(e) = lookup {
+        return Ok(Fetched {
+            age: age(ctx.now, e.fetched_at),
+            body: e.body,
+            status: SourceStatus::Stale,
+        });
+    }
+    // Fallback hierarchy, last step: when nothing online answers, the
+    // installed offline database may still hold the body.
+    if let Some(db) = ctx.offline_db
+        && let Ok(Lookup::Fresh(e) | Lookup::Stale(e) | Lookup::Expired(e)) =
+            db.get(key, ctx.now, ctx.policy)
+    {
+        return Ok(Fetched {
+            age: age(ctx.now, e.fetched_at),
+            body: e.body,
+            status: SourceStatus::Stale,
+        });
+    }
+    Err(err.into())
 }
 
 #[cfg(test)]

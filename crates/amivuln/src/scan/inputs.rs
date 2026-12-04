@@ -4,6 +4,7 @@
 
 use amivuln_core::TargetReport;
 use amivuln_core::i18n::tr_args;
+use amivuln_resolve::{PackageResolver, PortageResolver, ResolveError};
 
 use super::{
     Cli, Ecosystem, PackageRef, Path, PathBuf, Scope, SystemRunner, Unresolved, from_name_version,
@@ -285,8 +286,9 @@ pub(crate) fn resolve_scope(
     all: bool,
     eco: Ecosystem,
     probe: bool,
+    not_owned: &mut Vec<String>,
 ) -> Result<Scope, String> {
-    let (mut resolved, unresolved) = resolve_all(targets, all, eco, probe);
+    let (mut resolved, unresolved) = resolve_all(targets, all, eco, probe, not_owned);
     let mut unresolved = unresolved;
     // A list or a document that names no package checks nothing; saying so
     // keeps a failed export from reading as clean.
@@ -329,7 +331,30 @@ pub(crate) fn resolve_scope(
     if cli.global.extras.flatpak {
         read_flatpak(&mut resolved, &mut unresolved);
     }
+    unresolved.extend(unverified_releases(&resolved));
     Ok((resolved, unresolved))
+}
+
+/// One entry per `distro` value that names no release to compare with: its
+/// packages are judged as asked, and the run says nothing confirms that.
+fn unverified_releases(resolved: &[(String, PackageRef)]) -> Vec<Unresolved> {
+    let mut found = std::collections::BTreeMap::new();
+    // The input of a package given as a purl is the purl.
+    for (input, package) in resolved {
+        if let Some(value) = amivuln_resolve::unverified_distro(input, package.ecosystem) {
+            let release = amivuln_resolve::distro_flag(package.ecosystem);
+            *found.entry((value, release)).or_insert(0_usize) += 1;
+        }
+    }
+    found
+        .into_iter()
+        .map(|((value, release), n)| Unresolved {
+            input: format!("distro={value}"),
+            reason: format!(
+                "{n} package(s) carry it and it names no release to compare with {release}; they were judged as {release}, which nothing confirms"
+            ),
+        })
+        .collect()
 }
 
 /// True for a kernel release as the kernel writes it. It becomes part of a
@@ -383,9 +408,13 @@ pub(crate) fn running_kernel_package(eco: Ecosystem) -> Result<(String, PackageR
     if !is_plain_release(&release) {
         return Err("the kernel release is not a plain version string".to_owned());
     }
+    if eco == Ecosystem::Gentoo {
+        return gentoo_running_kernel(std::path::Path::new("/"), &release)
+            .map(|pkg| (release.clone(), pkg));
+    }
     let image = find_kernel_image(std::path::Path::new("/"), &release)
         .ok_or_else(|| format!("no kernel image for the running release {release} was found"))?;
-    let (found, missed) = resolve_all(&[image], false, eco, false);
+    let (found, missed) = resolve_all(&[image], false, eco, false, &mut Vec::new());
     if let Some(u) = missed.into_iter().next() {
         return Err(u.reason);
     }
@@ -396,6 +425,62 @@ pub(crate) fn running_kernel_package(eco: Ecosystem) -> Result<(String, PackageR
         .ok_or_else(|| format!("no package owns the kernel image of release {release}"))
 }
 
+/// Where a symlink of `root` points, as a path below `root` with no `.` or
+/// `..` left, or `None` when `link` is no symlink.
+fn link_target(root: &std::path::Path, link: &str) -> Option<String> {
+    let target = std::fs::read_link(root.join(link.trim_start_matches('/'))).ok()?;
+    let joined = std::path::Path::new(link).parent()?.join(target);
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for part in joined.components() {
+        match part {
+            std::path::Component::Normal(p) => parts.push(p),
+            std::path::Component::ParentDir => {
+                parts.pop();
+            }
+            _ => {}
+        }
+    }
+    let path: PathBuf = parts.iter().collect();
+    Some(format!("/{}", path.to_str()?))
+}
+
+/// The package that owns the running kernel on Gentoo.
+///
+/// genkernel and hand-built kernels put an image no package records in
+/// `/boot`, so after the image the source tree of the release is asked about:
+/// the one the modules link to (`build`, `source`), then
+/// `/usr/src/linux-RELEASE`. Only the package database is asked: a banner read
+/// from a file would not say which package installed the kernel.
+fn gentoo_running_kernel(root: &std::path::Path, release: &str) -> Result<PackageRef, String> {
+    let mut files: Vec<String> = find_kernel_image(root, release).into_iter().collect();
+    let linked = ["/usr/lib/modules", "/lib/modules"]
+        .iter()
+        .flat_map(|modules| ["build", "source"].map(|link| format!("{modules}/{release}/{link}")))
+        .filter_map(|link| link_target(root, &link));
+    for tree in linked.chain([format!("/usr/src/linux-{release}")]) {
+        let makefile = format!("{tree}/Makefile");
+        if tree.starts_with("/usr/src/") && !files.contains(&makefile) {
+            files.push(makefile);
+        }
+    }
+    let mut failure = None;
+    for owner in PortageResolver::under(root).owners_of(&files) {
+        match owner {
+            Ok(pkg) => return Ok(pkg),
+            Err(ResolveError::NotFound(_)) => {}
+            Err(e) => {
+                failure.get_or_insert(e.to_string());
+            }
+        }
+    }
+    Err(failure.unwrap_or_else(|| {
+        format!("no package owns the kernel image or the source tree of release {release}")
+    }))
+}
+
+/// Starts the input label of the package `--kernel` added.
+pub(super) const KERNEL_INPUT: &str = "--kernel ";
+
 /// Adds the package that owns the running kernel's image.
 fn read_kernel(
     eco: Ecosystem,
@@ -403,7 +488,7 @@ fn read_kernel(
     unresolved: &mut Vec<Unresolved>,
 ) {
     match running_kernel_package(eco) {
-        Ok((release, pkg)) => resolved.push((format!("--kernel {release}"), pkg)),
+        Ok((release, pkg)) => resolved.push((format!("{KERNEL_INPUT}{release}"), pkg)),
         Err(reason) => unresolved.push(Unresolved {
             input: "--kernel".to_owned(),
             reason,
@@ -777,6 +862,109 @@ mod tests {
         );
         // A release with no image (a container shares the host's kernel).
         assert_eq!(find_kernel_image(dir.path(), "9.9.9-none"), None);
+    }
+
+    /// A Gentoo root with packages that record `files`.
+    fn gentoo_root(packages: &[(&str, &[&str])]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (pf, files) in packages {
+            let db = dir.path().join("var/db/pkg/sys-kernel").join(pf);
+            std::fs::create_dir_all(&db).unwrap();
+            let contents = files
+                .iter()
+                .fold(String::new(), |all, f| all + "obj " + f + " 0 0\n");
+            std::fs::write(db.join("CONTENTS"), contents).unwrap();
+        }
+        dir
+    }
+
+    fn file(root: &std::path::Path, path: &str) {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+
+    fn owner(root: &std::path::Path, release: &str) -> Result<String, String> {
+        gentoo_running_kernel(root, release).map(|p| format!("{} {}", p.name, p.version))
+    }
+
+    #[test]
+    fn a_genkernel_kernel_is_owned_through_its_source_tree() {
+        // genkernel puts an image no package owns in /boot; the sources own
+        // the tree of the release, and another version stands beside it.
+        let root = gentoo_root(&[
+            (
+                "linux-argent-6.12.115",
+                &["/usr/src/linux-6.12.115-argent/Makefile"],
+            ),
+            (
+                "linux-argent-6.12.100",
+                &["/usr/src/linux-6.12.100-argent/Makefile"],
+            ),
+        ]);
+        file(root.path(), "boot/kernel-genkernel-x86_64-6.12.115-argent");
+        assert_eq!(
+            owner(root.path(), "6.12.115-argent").unwrap(),
+            "sys-kernel/linux-argent 6.12.115"
+        );
+    }
+
+    #[test]
+    fn the_build_link_of_the_modules_names_a_source_tree_of_another_name() {
+        // A local version of the build (`-x86_64`) is not in the directory's
+        // name; `make modules_install` links to the tree that was built.
+        let root = gentoo_root(&[(
+            "gentoo-sources-6.12.41",
+            &["/usr/src/linux-6.12.41-gentoo/Makefile"],
+        )]);
+        for (modules, target) in [
+            ("lib/modules", "/usr/src/linux-6.12.41-gentoo"),
+            ("usr/lib/modules", "../../../src/linux-6.12.41-gentoo"),
+        ] {
+            let release = format!("6.12.41-gentoo-{}", modules.len());
+            let dir = root.path().join(modules).join(&release);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::os::unix::fs::symlink(target, dir.join("build")).unwrap();
+            assert_eq!(
+                owner(root.path(), &release).unwrap(),
+                "sys-kernel/gentoo-sources 6.12.41",
+                "{modules}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_distribution_kernel_is_owned_through_its_image_or_its_sources() {
+        let root = gentoo_root(&[(
+            "gentoo-kernel-bin-6.12.41",
+            &[
+                "/lib/modules/6.12.41-gentoo-dist/vmlinuz",
+                "/usr/src/linux-6.12.41-gentoo-dist/Makefile",
+            ],
+        )]);
+        let want = "sys-kernel/gentoo-kernel-bin 6.12.41";
+        // installkernel's copy in /boot belongs to no package.
+        file(root.path(), "boot/vmlinuz-6.12.41-gentoo-dist");
+        assert_eq!(owner(root.path(), "6.12.41-gentoo-dist").unwrap(), want);
+        file(root.path(), "lib/modules/6.12.41-gentoo-dist/vmlinuz");
+        assert_eq!(owner(root.path(), "6.12.41-gentoo-dist").unwrap(), want);
+    }
+
+    #[test]
+    fn a_kernel_no_package_installed_stays_unresolved() {
+        // Built from a git tree, or a container on another system's kernel.
+        let root = gentoo_root(&[(
+            "gentoo-sources-6.12.41",
+            &["/usr/src/linux-6.12.41-gentoo/Makefile"],
+        )]);
+        file(root.path(), "boot/vmlinuz-6.15.0-custom");
+        file(root.path(), "usr/src/linux-6.15.0-custom/Makefile");
+        // A link out of /usr/src is not followed.
+        let dir = root.path().join("lib/modules/6.15.0-custom");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("/home/x/linux", dir.join("build")).unwrap();
+        let why = owner(root.path(), "6.15.0-custom").unwrap_err();
+        assert!(why.contains("6.15.0-custom"), "{why}");
     }
 
     #[test]

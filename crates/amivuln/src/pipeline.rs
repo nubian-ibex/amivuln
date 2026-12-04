@@ -2199,6 +2199,7 @@ mod tests {
                 .collect(),
             severity: Some("IMPORTANT".into()),
             package_severity: Vec::new(),
+            severity_from_cvss4: false,
         };
         OsvData::from_entries(vec![
             entry(
@@ -2242,6 +2243,7 @@ mod tests {
             fixes: Vec::new(),
             severity: None,
             package_severity: Vec::new(),
+            severity_from_cvss4: false,
         }]);
         let found = osv_findings(&rhel_pkg("glibc", "2.36-9"), &osv, &[]);
         assert_eq!(found.len(), 1);

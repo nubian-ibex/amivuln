@@ -47,6 +47,15 @@ struct JsonSuppressedItem<'a> {
     reason: &'a str,
 }
 
+fn unresolved_list(list: &[amivuln_core::Unresolved]) -> Vec<JsonUnresolved<'_>> {
+    list.iter()
+        .map(|u| JsonUnresolved {
+            input: &u.input,
+            reason: &u.reason,
+        })
+        .collect()
+}
+
 fn suppressed_list(m: &'_ Suppressed) -> Vec<JsonSuppressedItem<'_>> {
     m.iter()
         .map(|(id, reason)| JsonSuppressedItem { id, reason })
@@ -110,6 +119,9 @@ struct JsonSummary {
     high: usize,
     medium: usize,
     low: usize,
+    /// How many of `low` have unknown severity; absent when none has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unknown: Option<usize>,
     kev: usize,
     epss_max: Option<f64>,
     unverified: usize,
@@ -301,6 +313,7 @@ fn target(t: &TargetReport) -> JsonTarget<'_> {
             high: sum.high,
             medium: sum.medium,
             low: sum.low,
+            unknown: (sum.unknown > 0).then_some(sum.unknown),
             kev: sum.kev,
             epss_max: sum.epss_max,
             unverified: sum.unverified,
@@ -340,14 +353,7 @@ pub fn render_json(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
         },
         sources: r.sources.iter().map(source).collect(),
         targets: r.targets.iter().map(target).collect(),
-        unresolved: r
-            .unresolved
-            .iter()
-            .map(|u| JsonUnresolved {
-                input: &u.input,
-                reason: &u.reason,
-            })
-            .collect(),
+        unresolved: unresolved_list(&r.unresolved),
     };
     serde_json::to_writer_pretty(&mut *out, &doc).map_err(crate::write_error)?;
     writeln!(out)
@@ -365,6 +371,8 @@ struct JsonPendingReport<'a> {
     sources: Vec<JsonSource<'a>>,
     summary: JsonPendingSummary,
     updates: Vec<JsonUpdate>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unresolved: Vec<JsonUnresolved<'a>>,
 }
 
 #[derive(Serialize)]
@@ -445,6 +453,7 @@ pub fn render_pending_json(r: &amivuln_core::PendingReport, out: &mut dyn Write)
         complete: r.complete,
         suppressed: suppressed_list(&r.suppressed),
         sources: r.sources.iter().map(source).collect(),
+        unresolved: unresolved_list(&r.unresolved),
         summary: JsonPendingSummary {
             updates: r.updates.len(),
             findings_closed: r.updates.iter().map(|u| u.closes.len()).sum(),
@@ -480,6 +489,8 @@ struct JsonCveReport<'a> {
     suppressed: Vec<JsonSuppressedItem<'a>>,
     sources: Vec<JsonSource<'a>>,
     answers: Vec<JsonCveAnswer>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unresolved: Vec<JsonUnresolved<'a>>,
 }
 
 #[derive(Serialize)]
@@ -521,6 +532,7 @@ pub fn render_cve_json(r: &amivuln_core::CveReport, out: &mut dyn Write) -> io::
         complete: r.complete,
         suppressed: suppressed_list(&r.suppressed),
         sources: r.sources.iter().map(source).collect(),
+        unresolved: unresolved_list(&r.unresolved),
         answers: r
             .answers
             .iter()
@@ -556,6 +568,7 @@ struct JsonRestartReport<'a> {
     tool: Tool<'a>,
     generated_at: &'a str,
     host: Host<'a>,
+    complete: bool,
     inspected: usize,
     unreadable: usize,
     items: Vec<JsonRestartItem<'a>>,
@@ -595,6 +608,7 @@ pub fn render_restart_json(r: &amivuln_core::RestartReport, out: &mut dyn Write)
             os_version: &r.host.os_version,
             arch: &r.host.arch,
         },
+        complete: r.is_complete(),
         inspected: r.inspected,
         unreadable: r.unreadable,
         items: r
@@ -864,35 +878,31 @@ mod tests {
         all
     }
 
+    /// Every source the tool can name. One list makes both the values and an
+    /// exhaustive match, so a new source stops compiling here until it is
+    /// listed, and listing it is what asks every schema for its id.
     fn every_source() -> Vec<amivuln_core::SourceId> {
         use amivuln_core::SourceId as S;
-        let all = vec![
-            S::ArchTracker,
-            S::FedoraUpdateinfo,
-            S::Osv,
-            S::Bodhi,
-            S::Kev,
-            S::Epss,
-            S::Nvd,
-            S::Glsa,
-            S::RedHatCve,
-            S::RedHatOval,
-        ];
-        for s in &all {
-            match s {
-                S::ArchTracker
-                | S::FedoraUpdateinfo
-                | S::Osv
-                | S::Bodhi
-                | S::Kev
-                | S::Epss
-                | S::Nvd
-                | S::Glsa
-                | S::RedHatCve
-                | S::RedHatOval => {}
-            }
+        macro_rules! every {
+            ($($source:ident),* $(,)?) => {{
+                let _exhaustive = |s: S| match s {
+                    $(S::$source)|* => {}
+                };
+                vec![$(S::$source),*]
+            }};
         }
-        all
+        every![
+            ArchTracker,
+            FedoraUpdateinfo,
+            Osv,
+            Bodhi,
+            Kev,
+            Epss,
+            Nvd,
+            Glsa,
+            RedHatCve,
+            RedHatOval,
+        ]
     }
 
     fn every_provenance() -> Vec<amivuln_core::Provenance> {
@@ -1005,6 +1015,7 @@ mod tests {
                 &std::collections::BTreeMap::new(),
             ),
             without_fix: 2,
+            unresolved: r.unresolved.clone(),
         }
     }
 
@@ -1027,6 +1038,7 @@ mod tests {
                     &std::collections::BTreeMap::new(),
                 ),
                 without_fix: 0,
+                unresolved: Vec::new(),
             };
             let mut buf = Vec::new();
             render_pending_json(&pending, &mut buf).unwrap();
@@ -1044,6 +1056,7 @@ mod tests {
                 suppressed: std::collections::BTreeMap::new(),
                 sources: r.sources.clone(),
                 answers: amivuln_core::cve_answers(&ids, &r.targets, |_| false),
+                unresolved: Vec::new(),
             };
             let mut buf = Vec::new();
             render_cve_json(&cve, &mut buf).unwrap();
@@ -1067,6 +1080,7 @@ mod tests {
         assert_eq!(v["kind"], "pending");
         assert_eq!(v["updates"][0]["target_version"], "1:1.26.3-1.fc41");
         assert_eq!(v["summary"]["without_fix"], 2);
+        assert_eq!(v["unresolved"][0]["input"], "ghost");
 
         let r = report(true);
         let ids = vec![
@@ -1083,6 +1097,7 @@ mod tests {
             suppressed: std::collections::BTreeMap::new(),
             sources: r.sources.clone(),
             answers,
+            unresolved: r.unresolved.clone(),
         };
         let mut buf = Vec::new();
         render_cve_json(&cve, &mut buf).unwrap();
@@ -1094,6 +1109,244 @@ mod tests {
         assert_eq!(v["answers"][0]["state"], "affected");
         assert_eq!(v["answers"][1]["state"], "not_affected");
         assert_eq!(v["answers"][2]["state"], "unknown");
+        assert_eq!(v["unresolved"][0]["input"], "ghost");
+    }
+
+    /// The published schemas, read from the directory so that a new one is
+    /// held to the same rules.
+    fn published_schemas() -> Vec<(String, serde_json::Value)> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/book/src/schema");
+        let schemas: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let text = std::fs::read_to_string(&path).unwrap();
+                (name, serde_json::from_str(&text).unwrap())
+            })
+            .collect();
+        assert!(schemas.len() >= 4, "{dir}");
+        schemas
+    }
+
+    /// Regression: `cve` and `pending` did not list `redhat-oval`, so their
+    /// output on RHEL failed its own schema.
+    #[test]
+    fn every_schema_with_sources_lists_exactly_the_sources_of_the_tool() {
+        let mut ids: Vec<&str> = every_source().iter().map(|s| s.as_str()).collect();
+        ids.sort_unstable();
+        let mut checked = Vec::new();
+        for (name, schema) in published_schemas() {
+            let Some(listed) = schema.pointer("/$defs/source/properties/id/enum") else {
+                assert!(schema.pointer("/properties/sources").is_none(), "{name}");
+                continue;
+            };
+            let mut listed: Vec<&str> = listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            listed.sort_unstable();
+            assert_eq!(listed, ids, "{name}");
+            checked.push(name);
+        }
+        checked.sort();
+        assert_eq!(checked, ["cve-v1.json", "pending-v1.json", "v1.json"]);
+    }
+
+    /// A schema that allows unknown members would accept a field it never
+    /// learned about, and the tests below would prove nothing.
+    #[test]
+    fn every_object_of_every_schema_is_closed() {
+        fn open(value: &serde_json::Value, at: &str, found: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    if map
+                        .get("properties")
+                        .is_some_and(serde_json::Value::is_object)
+                        && map.get("additionalProperties") != Some(&serde_json::json!(false))
+                    {
+                        found.push(at.to_owned());
+                    }
+                    for (key, inner) in map {
+                        open(inner, &format!("{at}/{key}"), found);
+                    }
+                }
+                serde_json::Value::Array(list) => {
+                    for inner in list {
+                        open(inner, at, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (name, schema) in published_schemas() {
+            let mut found = Vec::new();
+            open(&schema, &name, &mut found);
+            assert!(found.is_empty(), "{found:?}");
+        }
+    }
+
+    /// A report with every member the tool writes only sometimes. The literals
+    /// name every field, so a new one stops compiling here.
+    fn fullest_report(source: amivuln_core::SourceId) -> amivuln_core::RunReport {
+        let mut r = report(true);
+        r.sources = [
+            amivuln_core::SourceStatus::Ok,
+            amivuln_core::SourceStatus::Stale,
+            amivuln_core::SourceStatus::Failed("why".into()),
+            amivuln_core::SourceStatus::Skipped("why".into()),
+        ]
+        .into_iter()
+        .map(|status| amivuln_core::SourceReport {
+            source,
+            status,
+            age: core::time::Duration::from_secs(1),
+            required: true,
+        })
+        .collect();
+        let full = |id: &str, verdict: Verdict| Finding {
+            id: id.to_owned(),
+            severity: Severity::High,
+            verdict,
+            kev: Some(amivuln_core::KevInfo {
+                added: "2026-10-30".into(),
+                ransomware: true,
+            }),
+            epss: Some(amivuln_core::EpssInfo {
+                score: 0.5,
+                percentile: 0.5,
+                date: "2026-11-06".into(),
+            }),
+            mitigation: Some(amivuln_core::Mitigation {
+                text: "text".into(),
+                url: "https://example.invalid".into(),
+            }),
+            vendor_state: Some("Affected".into()),
+        };
+        let fix = r.targets[0].findings.iter().find_map(|f| match &f.verdict {
+            Verdict::Affected { fixed_in } => fixed_in.clone(),
+            _ => None,
+        });
+        let target = &mut r.targets[0];
+        target.running_kernel = true;
+        target.findings = vec![
+            full("CVE-0000-0001", Verdict::Affected { fixed_in: fix }),
+            full("CVE-0000-0002", Verdict::Affected { fixed_in: None }),
+            full("CVE-0000-0003", Verdict::Unverified),
+            full("CVE-0000-0004", Verdict::Patched),
+            full("CVE-0000-0005", Verdict::NotAffected("why".into())),
+            Finding::new("CVE-0000-0006", Severity::Unknown, Verdict::Unverified),
+            Finding::new(
+                "CVE-0000-0007",
+                Severity::Unknown,
+                Verdict::Affected { fixed_in: None },
+            ),
+        ];
+        // `pending` lists the other packages of the same source.
+        let mut sibling = target.clone();
+        sibling.package.name = "nginx-core".into();
+        sibling.running_kernel = false;
+        r.targets.push(sibling);
+        r.suppressed
+            .insert("CVE-0000-0002".into(), "accepted".into());
+        r
+    }
+
+    #[test]
+    fn the_fullest_documents_of_every_source_validate_against_their_schemas() {
+        let run = include_str!("../../../docs/book/src/schema/v1.json");
+        let pending = include_str!("../../../docs/book/src/schema/pending-v1.json");
+        let cve = include_str!("../../../docs/book/src/schema/cve-v1.json");
+        let parsed = |buf: &[u8]| -> serde_json::Value { serde_json::from_slice(buf).unwrap() };
+        for source in every_source() {
+            let r = fullest_report(source);
+            assert!(!r.unresolved.is_empty(), "the optional member is not tried");
+            let mut buf = Vec::new();
+            render_json(&r, &mut buf).unwrap();
+            validate(run, &parsed(&buf));
+            assert_eq!(parsed(&buf)["targets"][0]["summary"]["unknown"], 1);
+
+            let updates =
+                amivuln_core::pending_updates(&r.targets, &std::collections::BTreeMap::new());
+            assert!(updates.iter().any(|u| !u.also.is_empty()), "{updates:?}");
+            let mut buf = Vec::new();
+            render_pending_json(
+                &amivuln_core::PendingReport {
+                    tool_version: r.tool_version.clone(),
+                    generated_at: r.generated_at.clone(),
+                    host: r.host.clone(),
+                    complete: false,
+                    suppressed: r.suppressed.clone(),
+                    sources: r.sources.clone(),
+                    updates,
+                    without_fix: 1,
+                    unresolved: r.unresolved.clone(),
+                },
+                &mut buf,
+            )
+            .unwrap();
+            validate(pending, &parsed(&buf));
+
+            let ids: Vec<String> = ["CVE-0000-0001", "CVE-0000-0002", "CVE-0000-0004"]
+                .map(str::to_owned)
+                .into();
+            let mut answers = amivuln_core::cve_answers(&ids, &r.targets, |_| true);
+            answers.extend(amivuln_core::cve_answers(
+                &["CVE-9999-0001".to_owned()],
+                &r.targets,
+                |_| false,
+            ));
+            // A hit without any of what enrichment adds.
+            if let Some(hit) = answers[0].hits.first_mut() {
+                hit.finding.kev = None;
+                hit.finding.epss = None;
+            }
+            let mut buf = Vec::new();
+            render_cve_json(
+                &amivuln_core::CveReport {
+                    tool_version: r.tool_version.clone(),
+                    generated_at: r.generated_at.clone(),
+                    host: r.host.clone(),
+                    complete: false,
+                    suppressed: r.suppressed.clone(),
+                    sources: r.sources.clone(),
+                    answers,
+                    unresolved: r.unresolved.clone(),
+                },
+                &mut buf,
+            )
+            .unwrap();
+            validate(cve, &parsed(&buf));
+        }
+        // `restart` names no source; its optional members are the unit, the
+        // executable and the packages.
+        let r = report(true);
+        let item = |unit: Option<&str>, owner: Option<&str>| amivuln_core::RestartItem {
+            unit: unit.map(str::to_owned),
+            pids: vec![1],
+            comm: "x".into(),
+            exe: owner.map(|o| ("/usr/bin/x".into(), Some(o.to_owned()))),
+            libs: vec![("/usr/lib/x.so".into(), owner.map(str::to_owned))],
+        };
+        let mut buf = Vec::new();
+        render_restart_json(
+            &amivuln_core::RestartReport {
+                tool_version: r.tool_version.clone(),
+                generated_at: r.generated_at.clone(),
+                host: r.host.clone(),
+                inspected: 2,
+                unreadable: 0,
+                items: vec![item(Some("x.service"), Some("x")), item(None, None)],
+            },
+            &mut buf,
+        )
+        .unwrap();
+        validate(
+            include_str!("../../../docs/book/src/schema/restart-v1.json"),
+            &parsed(&buf),
+        );
     }
 
     #[test]
@@ -1122,6 +1375,7 @@ mod tests {
         );
         assert_eq!(v["items"][0]["pids"], serde_json::json!([10, 11]));
         assert_eq!(v["unreadable"], 2);
+        assert_eq!(v["complete"], false);
     }
 
     #[test]

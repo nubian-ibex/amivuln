@@ -20,6 +20,11 @@ keine Update-Prüfung.
   ein Mirror, der andere Bytes ausliefert, abgelehnt wird.
 - Der Netzwerkzugriff nutzt ausschließlich HTTPS mit rustls und höchstens drei
   Weiterleitungen.
+- Eine Anfrage, die ein Geheimnis trägt (den NVD-API-Schlüssel, das
+  Bearer-Token des Webhooks, Zugangsdaten in einer URL oder die eines Proxys aus
+  der Umgebung bei einer unverschlüsselten http-Anfrage), wird nicht auf ein
+  anderes Schema, einen anderen Host oder Port weitergeleitet: Sie schlägt
+  fehl.
 
 ## Eine Schwachstelle melden
 

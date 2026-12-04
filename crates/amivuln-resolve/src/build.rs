@@ -6,6 +6,7 @@ use amivuln_core::{Ecosystem, PackageRef, Provenance, Version};
 use amivuln_version::DebVersion;
 
 use crate::ResolveError;
+use crate::distro::{self, Claim};
 
 fn bad(msg: impl Into<String>) -> ResolveError {
     ResolveError::Parse(msg.into())
@@ -170,8 +171,9 @@ fn set_upstream_source(package: &mut PackageRef, upstream: &str) {
     }
 }
 
-/// The `--distro` value that names an ecosystem, for an error message.
-fn distro_flag(e: Ecosystem) -> String {
+/// The `--distro` value that names an ecosystem, for a message.
+#[must_use]
+pub fn distro_flag(e: Ecosystem) -> String {
     match e {
         Ecosystem::Fedora(v) => format!("fedora:{v}"),
         Ecosystem::Arch => "arch".to_owned(),
@@ -276,12 +278,13 @@ fn percent_decode(s: &str) -> Option<String> {
 /// `pkg:alpm/arch/openssl@3.5.1-1`.
 ///
 /// `expect` is the ecosystem the caller resolved on `--distro`; its release
-/// fills in the purl, and a namespace that disagrees with it is an error.
+/// fills in the purl, and a namespace or a `distro` qualifier that disagrees
+/// with it is an error.
 ///
 /// # Errors
 ///
-/// Fails on unsupported types or namespaces, a missing version, or a Fedora
-/// purl when no release is known.
+/// Fails on unsupported types or namespaces, a missing version, a Fedora purl
+/// when no release is known, or a purl of another distribution or release.
 pub fn from_purl(purl: &str, expect: Option<Ecosystem>) -> Result<PackageRef, ResolveError> {
     let rest = purl
         .strip_prefix("pkg:")
@@ -379,6 +382,20 @@ pub fn from_purl(purl: &str, expect: Option<Ecosystem>) -> Result<PackageRef, Re
     Ok(package)
 }
 
+/// The value of a purl's `distro` qualifier when it names no release that can
+/// be compared with `ecosystem` (`debian` as Syft writes it on Debian testing,
+/// `fedora-rawhide`). Such a package is read as `ecosystem` all the same, so
+/// the caller must say that nothing confirms it.
+#[must_use]
+pub fn unverified_distro(purl: &str, ecosystem: Ecosystem) -> Option<String> {
+    let (_, query) = purl.strip_prefix("pkg:")?.split_once('?')?;
+    let query = query.split_once('#').map_or(query, |(q, _)| q);
+    query.split('&').find_map(|kv| {
+        let value = percent_decode(kv.strip_prefix("distro=")?)?;
+        (distro::claim(&value, ecosystem) == Claim::Unverified).then_some(value)
+    })
+}
+
 /// The parts of the query string a purl may carry.
 struct Qualifiers {
     arch: Option<String>,
@@ -411,6 +428,14 @@ fn qualifiers(
             "slot" if ecosystem == Ecosystem::Gentoo => q.slot = Some(v),
             "upstream" => q.upstream = Some(v),
             "modularitylabel" => q.module = Some(v),
+            "distro" if distro::claim(&v, ecosystem) == Claim::Other => {
+                let shown: String = v.chars().take(60).collect();
+                return Err(ResolveError::OtherRelease(format!(
+                    "the purl says distro={}, which is not {}, the release it would be judged as (--distro, or the host's): a package of another release is not judged",
+                    shown.escape_default(),
+                    distro_flag(ecosystem)
+                )));
+            }
             "epoch"
                 if (is_rpm(ecosystem)
                     || matches!(ecosystem, Ecosystem::Debian(_) | Ecosystem::Ubuntu(_)))
@@ -665,6 +690,149 @@ mod tests {
         .unwrap();
         assert_eq!(p.name, "libstdc++");
         assert_eq!(p.ecosystem, Ecosystem::Arch);
+    }
+
+    fn with_distro(namespace: &str, distro: &str, eco: Ecosystem) -> Result<bool, String> {
+        let kind = match eco {
+            Ecosystem::Debian(_) | Ecosystem::Ubuntu(_) => "deb",
+            Ecosystem::Alpine(_) => "apk",
+            Ecosystem::Arch => "alpm",
+            Ecosystem::Gentoo => "generic",
+            _ => "rpm",
+        };
+        let name = if eco == Ecosystem::Gentoo {
+            "app-arch/gzip"
+        } else {
+            "zlib"
+        };
+        let version = if eco == Ecosystem::Gentoo {
+            "1.3"
+        } else {
+            "1.3-1"
+        };
+        let purl = format!("pkg:{kind}/{namespace}/{name}@{version}?arch=x&distro={distro}");
+        from_purl(&purl, Some(eco))
+            .map(|_| unverified_distro(&purl, eco).is_none())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Every form measured from Syft 1.57 and Trivy 0.76 on the images of the
+    /// supported distributions, and the codenames of the purl specification.
+    #[test]
+    fn the_distro_a_purl_states_agrees_with_its_release() {
+        use Ecosystem as E;
+        for (namespace, distro, eco) in [
+            ("debian", "debian-9.13", E::Debian(9)),
+            ("debian", "debian-11.11", E::Debian(11)),
+            ("debian", "debian-12.0", E::Debian(12)),
+            ("debian", "debian-12", E::Debian(12)),
+            ("debian", "bookworm", E::Debian(12)),
+            ("debian", "debian-trixie", E::Debian(13)),
+            ("debian", "12", E::Debian(12)),
+            ("ubuntu", "ubuntu-20.04", E::Ubuntu(2004)),
+            ("ubuntu", "ubuntu-24.04", E::Ubuntu(2404)),
+            ("ubuntu", "ubuntu-25.10", E::Ubuntu(2510)),
+            ("ubuntu", "ubuntu-22.04.5", E::Ubuntu(2204)),
+            ("ubuntu", "jammy", E::Ubuntu(2204)),
+            // Syft, then Trivy, which leaves the name out.
+            ("alpine", "alpine-3.18.0", E::Alpine(318)),
+            ("alpine", "alpine-3.20.10", E::Alpine(320)),
+            ("alpine", "3.20.10", E::Alpine(320)),
+            ("alpine", "v3.20", E::Alpine(320)),
+            ("alpine", "alpine-3.25.0_alpha20260805", E::Alpine(325)),
+            ("alpine", "3.25.0_alpha20260805", E::Alpine(325)),
+            ("rocky", "rocky-8.10", E::Rocky(8)),
+            ("rocky-linux", "rocky-9.3", E::Rocky(9)),
+            ("almalinux", "almalinux-9.9", E::Alma(9)),
+            ("alma", "alma-8.10", E::Alma(8)),
+            ("redhat", "rhel-8.10", E::Rhel(8)),
+            ("redhat", "rhel-9.0", E::Rhel(9)),
+            ("redhat", "redhat-9.6", E::Rhel(9)),
+            ("redhat", "redhat-10.3", E::Rhel(1003)),
+            ("redhat", "rhel-10.3", E::Rhel(10)),
+            ("fedora", "fedora-44", E::Fedora(44)),
+            ("opensuse", "opensuse-leap-15.6", E::Opensuse(1506)),
+            ("opensuse", "opensuse-leap-16.0", E::Opensuse(1600)),
+            ("opensuse", "opensuse-tumbleweed-20261124", E::Opensuse(0)),
+            ("arch", "arch-20261122.0.629543", E::Arch),
+            ("arch", "arch", E::Arch),
+            ("arch", "rolling", E::Arch),
+            ("gentoo", "gentoo-2.18", E::Gentoo),
+            ("debian", "", E::Debian(12)),
+        ] {
+            assert_eq!(
+                with_distro(namespace, distro, eco),
+                Ok(true),
+                "{distro} on {eco:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_purl_of_another_release_is_refused() {
+        use Ecosystem as E;
+        for (namespace, distro, eco) in [
+            ("debian", "debian-11", E::Debian(12)),
+            ("debian", "debian-11.11", E::Debian(12)),
+            ("debian", "bullseye", E::Debian(12)),
+            ("debian", "debian-forky%2Fsid", E::Debian(12)),
+            ("debian", "jammy", E::Debian(12)),
+            ("debian", "ubuntu-12.04", E::Debian(12)),
+            ("ubuntu", "ubuntu-22.04", E::Ubuntu(2404)),
+            ("ubuntu", "ubuntu-24.10", E::Ubuntu(2404)),
+            ("ubuntu", "focal", E::Ubuntu(2404)),
+            ("alpine", "alpine-3.18.0", E::Alpine(320)),
+            ("alpine", "3.19.1", E::Alpine(320)),
+            ("rocky", "rocky-8.10", E::Rocky(9)),
+            ("rocky", "almalinux-9.3", E::Rocky(9)),
+            ("almalinux", "almalinux-8.10", E::Alma(9)),
+            ("redhat", "rhel-8.10", E::Rhel(9)),
+            // From 10 on the minor release has its own advisories.
+            ("redhat", "rhel-10.3", E::Rhel(1001)),
+            ("redhat", "centos-9", E::Rhel(9)),
+            ("fedora", "fedora-43", E::Fedora(44)),
+            ("opensuse", "opensuse-leap-15.5", E::Opensuse(1506)),
+            ("opensuse", "opensuse-leap-15.6", E::Opensuse(0)),
+            (
+                "opensuse",
+                "opensuse-tumbleweed-20261124",
+                E::Opensuse(1600),
+            ),
+            ("arch", "fedora-44", E::Arch),
+        ] {
+            let e = with_distro(namespace, distro, eco).expect_err(distro);
+            assert!(
+                e.starts_with("the purl says distro=") && e.contains(&distro_flag(eco)),
+                "{distro}: {e}"
+            );
+        }
+    }
+
+    /// A value that names no release that can be compared neither agrees nor
+    /// disagrees: the package is read, and the caller says so.
+    #[test]
+    fn a_distro_without_a_comparable_release_is_unverified() {
+        use Ecosystem as E;
+        for (namespace, distro, eco) in [
+            // Syft on Debian testing and unstable.
+            ("debian", "debian", E::Debian(13)),
+            // Trivy on the same, and on Ubuntu releases it does not know.
+            ("debian", "debian-forky%2Fsid", E::Debian(14)),
+            ("debian", "sid", E::Debian(14)),
+            ("debian", "debian-unstable", E::Debian(14)),
+            ("ubuntu", "ubuntu", E::Ubuntu(2404)),
+            ("ubuntu", "ubuntu-24", E::Ubuntu(2404)),
+            ("ubuntu", "zealous", E::Ubuntu(2404)),
+            ("alpine", "alpine-edge", E::Alpine(320)),
+            ("fedora", "fedora-rawhide", E::Fedora(46)),
+            ("opensuse", "opensuse", E::Opensuse(1506)),
+        ] {
+            assert_eq!(
+                with_distro(namespace, distro, eco),
+                Ok(false),
+                "{distro} on {eco:?}"
+            );
+        }
     }
 
     #[test]

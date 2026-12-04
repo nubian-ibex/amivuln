@@ -23,6 +23,10 @@ assurer. Il n'y a ni télémétrie ni vérification de mise à jour.
   `repomd.xml`, de sorte qu'un miroir servant d'autres octets est rejeté.
 - L'accès réseau utilise uniquement HTTPS, avec rustls, et au plus trois
   redirections.
+- Une requête qui porte un secret (la clé d'API NVD, le jeton bearer du webhook,
+  des identifiants dans une URL ou ceux d'un proxy de l'environnement sur une
+  requête http en clair) n'est pas redirigée vers un autre schéma, hôte ou
+  port : elle échoue.
 
 ## Signaler une vulnérabilité
 

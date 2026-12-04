@@ -10,6 +10,7 @@
 mod apk;
 mod build;
 pub mod container;
+mod distro;
 mod dpkg;
 pub mod embedded;
 mod flatpak;
@@ -24,7 +25,9 @@ mod target;
 mod unit;
 
 pub use apk::ApkResolver;
-pub use build::{from_name_version, from_purl, set_module, set_source};
+pub use build::{
+    distro_flag, from_name_version, from_purl, set_module, set_source, unverified_distro,
+};
 pub use container::{
     ContainerError, available_runtime, export as export_container, packages as container_packages,
 };
@@ -58,6 +61,10 @@ pub enum ResolveError {
     /// The package manager printed something unexpected.
     #[error("unexpected output from the package manager: {0}")]
     Parse(String),
+    /// An input names another distribution or release than the one it would be
+    /// judged as.
+    #[error("{0}")]
+    OtherRelease(String),
     /// The package database file cannot be read.
     #[error("cannot read the package database: {0}")]
     Unreadable(String),

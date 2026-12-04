@@ -19,6 +19,7 @@ amivuln-version = { path = "../amivuln-version", version = "1.3.1" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 quick-xml = "0.42.0"
+cvss = { version = "=3.0.0", default-features = false, features = ["std", "v4"] }
 sha2 = { version = "0.11.1", default-features = false }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 bzip2-rs = "0.1.2"

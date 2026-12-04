@@ -13,7 +13,7 @@ use amivuln_core::i18n::{tr, tr_args};
 use amivuln_core::{ExitCode, RunReport, score};
 use serde_json::{Value, json};
 
-use crate::app::Settings;
+use crate::app::{Settings, say};
 use amivuln_report::json_severity;
 
 /// Largest payload accepted; the summary is far smaller.
@@ -51,7 +51,7 @@ fn payload(report: &RunReport, violated: bool) -> Value {
     let owned: Vec<amivuln_core::Finding> = findings.iter().map(|f| (*f).clone()).collect();
     let summary_of = amivuln_core::Summary::of(&owned);
     let sc = score(&owned);
-    json!({
+    let mut doc = json!({
         "tool": "amivuln",
         "version": report.tool_version,
         "generated_at": report.generated_at,
@@ -78,7 +78,14 @@ fn payload(report: &RunReport, violated: bool) -> Value {
             "severity": json_severity(f.severity),
             "kev": f.kev.is_some(),
         })).collect::<Vec<_>>(),
-    })
+    });
+    // How many of `low` have unknown severity; absent when none has.
+    if summary_of.unknown > 0
+        && let Some(summary) = doc.get_mut("summary").and_then(Value::as_object_mut)
+    {
+        summary.insert("unknown".to_owned(), summary_of.unknown.into());
+    }
+    doc
 }
 
 /// Sends the notification when configured. Warnings go to `err`; the exit
@@ -99,7 +106,7 @@ pub(crate) fn maybe_notify(
         Some(p) => match read_bearer(p) {
             Ok(t) => Some(t),
             Err(e) => {
-                let _ = writeln!(err, "{}", tr_args("warning.line", &[("message", &e)]));
+                say(err, &tr_args("warning.line", &[("message", &e)]));
                 return ExitCode::Usage;
             }
         },
@@ -107,17 +114,13 @@ pub(crate) fn maybe_notify(
     };
     let body = payload(report, violated).to_string();
     if body.len() > MAX_PAYLOAD_BYTES {
-        let _ = writeln!(err, "{}", tr("warning.notify_too_large"));
+        say(err, &tr("warning.notify_too_large"));
         return ExitCode::Success;
     }
     let mut config = match crate::scan::http_config(s) {
         Ok(c) => c,
         Err(e) => {
-            let _ = writeln!(
-                err,
-                "{}",
-                tr_args("warning.notify_failed", &[("error", &e)])
-            );
+            say(err, &tr_args("warning.notify_failed", &[("error", &e)]));
             return ExitCode::Success;
         }
     };
@@ -127,11 +130,7 @@ pub(crate) fn maybe_notify(
     let http = match amivuln_sources::http::HttpClient::new(config) {
         Ok(c) => c,
         Err(e) => {
-            let _ = writeln!(
-                err,
-                "{}",
-                tr_args("warning.notify_failed", &[("error", &e)])
-            );
+            say(err, &tr_args("warning.notify_failed", &[("error", &e)]));
             return ExitCode::Success;
         }
     };
@@ -145,11 +144,7 @@ pub(crate) fn maybe_notify(
         Err(e) => Err(amivuln_sources::http::HttpError::Network(e.to_string())),
     };
     if let Err(e) = result {
-        let _ = writeln!(
-            err,
-            "{}",
-            tr_args("warning.notify_failed", &[("error", &e)])
-        );
+        say(err, &tr_args("warning.notify_failed", &[("error", &e)]));
     }
     ExitCode::Success
 }
@@ -241,6 +236,22 @@ mod tests {
         assert!(text.contains("CVE-2026-28356"));
         assert!(!text.contains("/usr/bin"), "no paths in the payload");
         assert!(text.len() < MAX_PAYLOAD_BYTES);
+    }
+
+    #[test]
+    fn unrated_findings_are_counted_beside_the_low_ones() {
+        let mut r = report(true);
+        assert_eq!(payload(&r, false)["summary"].get("unknown"), None);
+        r.targets[0].findings.push(Finding::new(
+            "CVE-2026-0001",
+            Severity::Unknown,
+            Verdict::Affected { fixed_in: None },
+        ));
+        let summary = &payload(&r, false)["summary"];
+        assert_eq!(
+            (&summary["low"], &summary["unknown"]),
+            (&json!(1), &json!(1))
+        );
     }
 
     #[test]

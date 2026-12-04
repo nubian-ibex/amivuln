@@ -19,6 +19,12 @@ criteria = "safe-to-deploy"
 version = "0.40.0"
 notes = "Scope, stated plainly. VERIFIED: sqlite3/sqlite3.c, sqlite3.h and sqlite3ext.h are byte-identical (cmp) to the sqlite-amalgamation-3540100 (SQLite 3.54.1) published at sqlite.org/2026. READ: build.rs for the bundled path: it only drives the cc crate (sqlite3.c plus -D flags chosen by features and the LIBSQLITE3_FLAGS, SQLITE_MAX_* environment variables); no process is spawned, nothing is downloaded. CHECKED BY GREP: src/ (236 lines, FFI constants and a transmute for SQLITE_TRANSIENT); the generated bindings (331 extern declarations, no function bodies). NOT EXAMINED: the C code beyond its identity with upstream (SQLite's own quality is the assumption), wasm32-wasi-vfs.c (wasi only), and the sqlcipher, bindgen and loadable_extension paths (features this project does not enable). Not an audit of rusqlite, which stays exempted."
 
+[[audits.pin-project-lite]]
+who = "amivuln contributors"
+criteria = "safe-to-deploy"
+version = "0.2.19"
+notes = "Diff of 0.2.17 to 0.2.19: two proc-macro crates renamed, no new code in the shipped macro crate; audited from the GitHub diff of the published tarball."
+
 [[audits.rusqlite]]
 who = "Esli Silva <13988295+Esl1h@users.noreply.github.com>"
 criteria = "safe-to-deploy"
@@ -164,6 +170,12 @@ user-id = 6743 # Ed Page (epage)
 start = "2023-04-13"
 end = "2027-11-16"
 notes = "trusted by mozilla and bytecode-alliance"
+
+[[trusted.cvss]]
+criteria = "safe-to-deploy"
+user-id = 4556 # Dirkjan Ochtman (djc)
+start = "2025-08-29"
+end = "2027-11-30"
 
 [[trusted.derive_more]]
 criteria = "safe-to-deploy"

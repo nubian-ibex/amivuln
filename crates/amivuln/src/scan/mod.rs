@@ -3,13 +3,14 @@
 //! Resolving targets, fetching sources and evaluating packages. Shared by
 //! `check`, `cve`, `pending` and the other commands that need findings.
 
+use amivuln_sources::redact;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use amivuln_cache::{Cache, Policy as CachePolicy};
 use amivuln_core::VexStatement;
-use amivuln_core::i18n::tr_args;
+use amivuln_core::i18n::{tr, tr_args};
 use amivuln_core::{
     Ecosystem, ExitCode, Finding, PackageRef, SourceId, SourceReport, SourceStatus, TargetReport,
     Unresolved, Verdict, sort_findings,
@@ -23,13 +24,13 @@ use amivuln_sources::arch::ArchTracker;
 use amivuln_sources::epss::EpssScores;
 use amivuln_sources::fedora::{Updateinfo, updateinfo_location};
 use amivuln_sources::fetch::{FetchCtx, FetchError, Fetched, fetch_cached_body};
-use amivuln_sources::http::{HttpClient, HttpConfig, HttpError};
+use amivuln_sources::http::{HttpClient, HttpConfig, HttpError, same_origin};
 use amivuln_sources::kev::Kev;
 use amivuln_sources::osv::OsvData;
 use amivuln_sources::redhat_oval::{ModuleBuilds, UnpatchedIndex};
 use amivuln_sources::resilience::{BreakerPolicy, RetryPolicy};
 
-use crate::app::{Env, Settings, cache_path, cpu_arch};
+use crate::app::{Env, Settings, cache_path, cpu_arch, say};
 use crate::cli::{Cli, Global};
 use crate::config::Config;
 use crate::pipeline::{
@@ -47,7 +48,10 @@ mod unpatched;
 pub(crate) use inputs::{mark_running_kernel, resolve_scope};
 use osv::{MAX_OSV_ADVISORIES, load_osv};
 pub(crate) use resolve::{expand_targets, owners, resolve_all, running_services};
-use sources::{load_and_map_nvd, load_distro, load_enrichment, load_foreign, load_mitigations};
+use sources::{
+    NVD_URL, flag_unjudged_kernels, load_and_map_nvd, load_distro, load_enrichment, load_foreign,
+    load_mitigations,
+};
 
 /// What a scan produced.
 pub(crate) struct Evaluated {
@@ -135,7 +139,12 @@ impl Fetcher<'_> {
         }
     }
 
+    /// `url` from the cache or the network. Its cache key holds no secret.
     async fn get(&self, url: &str) -> Result<Fetched, FetchError> {
+        self.get_as(&redact::key(url), url).await
+    }
+
+    async fn get_as(&self, key: &str, url: &str) -> Result<Fetched, FetchError> {
         fetch_cached_body(
             &FetchCtx {
                 http: self.http,
@@ -145,7 +154,7 @@ impl Fetcher<'_> {
                 offline: self.offline,
                 offline_db: self.offline_db,
             },
-            url,
+            key,
             url,
             None,
         )
@@ -492,6 +501,7 @@ async fn gather(
         .into_iter()
         .partition(|(_, p)| served_by_other_distro(p));
     let foreign = load_foreign(fetcher, cfg, eco, &other_resolved, &mut sources).await;
+    flag_unjudged_kernels(&mut sources, resolved);
     let lang_data = if lang_resolved.is_empty() {
         None
     } else {
@@ -599,8 +609,8 @@ pub(crate) fn http_config(s: &Settings) -> Result<HttpConfig, String> {
 }
 
 /// A client of its own for the NVD: its answers take seconds, so the timeout is
-/// longer, and the API key, when a file names one, must not reach any other
-/// service.
+/// longer, and the API key, when a file names one, goes to the NVD's address
+/// alone, never to a mirror in `sources.nvd.url` (ADR-0032).
 fn nvd_client(s: &Settings, base: HttpConfig) -> Result<HttpClient, String> {
     let api_key = match &s.config.sources.nvd.api_key_file {
         Some(path) => {
@@ -611,6 +621,7 @@ fn nvd_client(s: &Settings, base: HttpConfig) -> Result<HttpClient, String> {
                 return Err(tr_args("nvd.key_empty", &[("path", path)]));
             }
             Some(amivuln_sources::http::ApiKey {
+                origin: NVD_URL.to_owned(),
                 header: "apiKey".to_owned(),
                 value: key.to_owned(),
             })
@@ -625,6 +636,17 @@ fn nvd_client(s: &Settings, base: HttpConfig) -> Result<HttpClient, String> {
     .map_err(|e| e.to_string())
 }
 
+/// Whether a configured NVD key stays behind, because `sources.nvd.url` is not
+/// the NVD's address.
+fn nvd_key_withheld(cfg: &Config) -> bool {
+    let nvd = &cfg.sources.nvd;
+    nvd.api_key_file.is_some()
+        && nvd
+            .url
+            .as_deref()
+            .is_some_and(|url| !same_origin(url, NVD_URL))
+}
+
 /// Sets up the cache, HTTP client and runtime, then runs [`gather`].
 pub(crate) fn evaluate(
     cli: &Cli,
@@ -636,14 +658,14 @@ pub(crate) fn evaluate(
     err: &mut dyn Write,
 ) -> Result<Evaluated, ExitCode> {
     let internal = |err: &mut dyn Write, msg: String| {
-        let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &msg)]));
+        say(err, &tr_args("error.line", &[("message", &msg)]));
         ExitCode::Internal
     };
 
     let cache = open_cache(&cli.global, s, env, err)
         .map_err(|e| internal(err, format!("cannot create a cache: {e}")))?;
     let config = http_config(s).map_err(|e| {
-        let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &e)]));
+        say(err, &tr_args("error.line", &[("message", &e)]));
         ExitCode::Usage
     })?;
     let config_for_nvd = config.clone();
@@ -660,7 +682,7 @@ pub(crate) fn evaluate(
             Ok(db) => db,
             Err(e) => {
                 if !cli.global.quiet {
-                    let _ = writeln!(err, "{}", tr_args("warning.offline_db", &[("error", &e)]));
+                    say(err, &tr_args("warning.offline_db", &[("error", &e)]));
                 }
                 None
             }
@@ -669,9 +691,13 @@ pub(crate) fn evaluate(
         None
     };
     let nvd_http = nvd_client(s, config_for_nvd).map_err(|e| {
-        let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &e)]));
+        say(err, &tr_args("error.line", &[("message", &e)]));
         ExitCode::Usage
     })?;
+    // Only the Flatpak lookups send the key.
+    if cli.global.extras.flatpak && !cli.global.quiet && nvd_key_withheld(&s.config) {
+        let _ = writeln!(err, "{}", tr("warning.nvd_key_withheld"));
+    }
     let fetcher = Fetcher {
         http: &http,
         cache: &cache,
@@ -700,7 +726,7 @@ fn open_cache(g: &Global, s: &Settings, env: &Env, err: &mut dyn Write) -> Resul
         if let Some(why) = why
             && !g.quiet
         {
-            let _ = writeln!(err, "{}", tr_args("warning.memory_cache", &[("why", &why)]));
+            say(err, &tr_args("warning.memory_cache", &[("why", &why)]));
         }
         Cache::in_memory().map_err(|e| e.to_string())
     };
@@ -1095,6 +1121,53 @@ mod tests {
             verdicts_of(&ev)
         );
         assert!(amivuln_core::is_complete(&ev.sources), "{:?}", ev.sources);
+    }
+
+    /// The GLSA source's report for one Gentoo package, whatever the host is.
+    async fn glsa_for(host: Ecosystem, input: &str, name: &str) -> SourceReport {
+        let mut cfg = Config::default();
+        cfg.sources.distro.path =
+            Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/glsa").to_owned());
+        cfg.sources.kev.enabled = false;
+        cfg.sources.epss.enabled = false;
+        let http = HttpClient::new(HttpConfig::default()).unwrap();
+        let cache = amivuln_cache::Cache::in_memory().unwrap();
+        let fetcher = Fetcher {
+            http: &http,
+            cache: &cache,
+            now: 0,
+            policy: amivuln_cache::Policy {
+                ttl: 1,
+                stale_max_age: 1,
+            },
+            offline: true,
+            offline_db: None,
+            nvd_http: None,
+        };
+        let mut package = pkg(Ecosystem::Gentoo, name, "1.0", "deb");
+        package.version =
+            amivuln_core::Version::Gentoo("1.0".parse().unwrap_or_else(|n| match n {}));
+        let resolved = vec![(input.to_owned(), package)];
+        let ev = gather(&fetcher, &cfg, host, &resolved, &[], &[]).await;
+        ev.sources.into_iter().next().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_gentoo_kernel_is_unjudged_on_any_host_and_so_is_the_running_one() {
+        let incomplete = |r: &SourceReport| !amivuln_core::is_complete(std::slice::from_ref(r));
+        // An image scanned from another distribution.
+        let image = glsa_for(
+            Ecosystem::Fedora(44),
+            "c:sys-kernel/gentoo-sources",
+            "sys-kernel/gentoo-sources",
+        )
+        .await;
+        assert!(incomplete(&image), "{image:?}");
+        // The owner of the running kernel, under a name no rule knows.
+        let running = glsa_for(Ecosystem::Gentoo, "--kernel 1.0", "sys-boot/odd").await;
+        assert!(incomplete(&running), "{running:?}");
+        let other = glsa_for(Ecosystem::Gentoo, "sys-boot/odd", "sys-boot/odd").await;
+        assert!(!incomplete(&other), "{other:?}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

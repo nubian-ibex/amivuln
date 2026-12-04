@@ -8,6 +8,7 @@
 //! `/etc/amivuln/config.toml`), then built-in defaults. Files are not merged:
 //! the first one found wins, which keeps the effective value easy to predict.
 
+use amivuln_sources::redact;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -67,7 +68,8 @@ pub struct General {
     pub cache_ttl: String,
     /// How old a cached response may be when the network fails, for example `72h`.
     pub stale_max_age: String,
-    /// Per-request timeout, for example `10s`.
+    /// Per-request timeout, for example `10s`. An OSV query waits at least
+    /// 45 s for its answer (ADR-0028).
     pub timeout: String,
     /// Run `--version` on files no package owns, inside a Landlock and
     /// seccomp sandbox, and read the banners it prints. Off by default.
@@ -381,8 +383,7 @@ impl Config {
     ///
     /// Fails on syntax errors, unknown keys and invalid values.
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
-        let cfg: Self =
-            toml::from_str(text).map_err(|e| ConfigError(e.to_string().trim().to_owned()))?;
+        let cfg: Self = toml::from_str(text).map_err(|e| ConfigError(parse_error(text, &e)))?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -455,6 +456,36 @@ impl Config {
         Ok(())
     }
 
+    /// A copy that may be shown: no URL keeps its credentials or query, and the
+    /// webhook keeps its host alone.
+    #[must_use]
+    pub fn redacted(&self) -> Self {
+        let mut shown = self.clone();
+        let s = &mut shown.sources;
+        let mut urls: Vec<&mut String> = Vec::new();
+        urls.extend(shown.network.proxy.as_mut());
+        urls.extend(s.distro.url.as_mut());
+        urls.extend(s.distro.fallback.iter_mut());
+        urls.extend(s.mitigations.url.as_mut());
+        for source in [
+            &mut s.kev,
+            &mut s.epss,
+            &mut s.osv,
+            &mut s.nvd,
+            &mut s.rhel_unpatched,
+        ] {
+            urls.extend(source.url.as_mut());
+            urls.extend(source.fallback.iter_mut());
+        }
+        for url in urls {
+            *url = redact::url(url);
+        }
+        if let Some(webhook) = &mut shown.notify.webhook {
+            *webhook = redact::webhook(webhook);
+        }
+        shown
+    }
+
     /// Serialises to TOML for `config show`.
     ///
     /// # Errors
@@ -463,6 +494,30 @@ impl Config {
     pub fn to_toml(&self) -> Result<String, ConfigError> {
         toml::to_string(self).map_err(|e| ConfigError(e.to_string()))
     }
+}
+
+/// Why a document did not parse, with its place but without the line itself:
+/// any line may hold a secret, and so may a file given by mistake. A string the
+/// message quotes is hidden too, all but the host of a URL.
+fn parse_error(text: &str, error: &toml::de::Error) -> String {
+    let mut message = error.message().to_owned();
+    if let (Some(open), Some(close)) = (message.find('"'), message.rfind('"'))
+        && open < close
+    {
+        let quoted = &message[open + 1..close];
+        let shown = if quoted.contains("://") {
+            redact::webhook(quoted)
+        } else {
+            redact::HIDDEN.to_owned()
+        };
+        message.replace_range(open + 1..close, &shown);
+    }
+    let Some(before) = error.span().and_then(|s| text.get(..s.start)) else {
+        return format!("TOML parse error: {message}");
+    };
+    let line = before.matches('\n').count() + 1;
+    let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+    format!("TOML parse error at line {line}, column {column}: {message}")
 }
 
 /// Where configuration files are searched, in order.
@@ -595,7 +650,7 @@ offline = false
 # cache_dir = \"~/.cache/amivuln\"
 cache_ttl = \"6h\"        # a cached response younger than this is used without asking the network
 stale_max_age = \"72h\"   # when the network fails, a response up to this old is still used (reported as stale)
-timeout = \"10s\"
+timeout = \"10s\"           # per request, and to connect; an OSV query waits at least 45 s for its answer
 exec_version_probe = false  # run `--version` on unowned files in a Landlock + seccomp sandbox
 
 [output]
@@ -648,7 +703,8 @@ required = true
 
 # NVD 2.0, for products with no distro data (string heuristic targets).
 # The optional API key raises the rate limit from 5 to 50 requests per 30 s;
-# with --flatpak, hundreds of components are asked about.
+# with --flatpak, hundreds of components are asked about. The key goes to
+# services.nvd.nist.gov alone, never to a mirror named in url.
 [sources.nvd]
 enabled = true
 required = false
@@ -696,7 +752,8 @@ fn check_sources(cfg: &Config) -> Result<(), ConfigError> {
             || (cfg.network.allow_insecure_http && u.starts_with("http://")))
         {
             return err(format!(
-                "sources.{name}.{what} {u:?} must be an https:// URL (or http:// with network.allow_insecure_http)"
+                "sources.{name}.{what} {:?} must be an https:// URL (or http:// with network.allow_insecure_http)",
+                redact::url(u)
             ));
         }
         Ok(())
@@ -803,6 +860,62 @@ mod tests {
         assert!(on.sources.mitigations.enabled);
         // An unknown key is still refused.
         assert!(toml::from_str::<Config>("[sources.mitigations]\nfallback = []\n").is_err());
+    }
+
+    #[test]
+    fn a_file_that_does_not_load_is_reported_without_its_values() {
+        for (text, kept) in [
+            // A misspelled key, a value of the wrong type, a key that does not
+            // exist, a line left open and a file that is no configuration.
+            (
+                "[network]\nproxi = \"http://u:FAKE@proxy.example\"\n",
+                "line 2, column 1: unknown field `proxi`",
+            ),
+            (
+                "[sources.kev]\nfallback = \"https://u:FAKE@mirror.example/FAKE?t=FAKE\"\n",
+                "https://<redacted>@mirror.example/<redacted>",
+            ),
+            ("[network]\nretries = \"FAKE\"\n", "line 2"),
+            (
+                "[sources.nvd]\napi_key = \"FAKE\"\n",
+                "unknown field `api_key`",
+            ),
+            (
+                "[notify]\nwebhook = \"https://hooks.example/FAKE\n",
+                "line 2",
+            ),
+            ("FAKE-token-of-another-file\n", "line 1"),
+            (
+                "[network]\nproxy = \"http://a\"\nproxy = \"http://u:FAKE@b\"\n",
+                "line 3",
+            ),
+        ] {
+            let error = Config::from_toml(text).unwrap_err().0;
+            assert!(!error.contains("FAKE"), "{text}: {error}");
+            assert!(error.contains(kept), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_refused_url_is_reported_without_its_secrets() {
+        for table in [
+            "[sources.distro]\nurl",
+            "[sources.kev]\nurl",
+            "[sources.osv]\nurl",
+            "[sources.rhel_unpatched]\nurl",
+        ] {
+            let text = format!("{table} = \"http://u:FAKE@mirror.example/x?t=FAKE\"\n");
+            let error = Config::from_toml(&text).unwrap_err().0;
+            assert!(!error.contains("FAKE"), "{error}");
+            assert!(
+                error.contains("http://<redacted>@mirror.example/x?<redacted>"),
+                "{error}"
+            );
+        }
+        let text = "[sources.distro]\nfallback = [\"u:FAKE@mirror.example\"]\n";
+        let error = Config::from_toml(text).unwrap_err().0;
+        assert!(!error.contains("FAKE"), "{error}");
+        assert!(error.contains("mirror.example"), "{error}");
     }
 
     #[test]

@@ -279,8 +279,13 @@ user_agent_suffix = "team-sre"
 `ca_file` ajoute des racines de confiance à celles intégrées (PEM, 1 Mio au
 plus). `user_agent_suffix` est ajouté au `User-Agent` et c'est le seul texte
 propre à l'hôte qui puisse quitter la machine, uniquement si vous le définissez.
-L'URL d'un proxy peut contenir des identifiants ; amivuln ne l'affiche jamais.
 Pour utiliser plutôt un miroir interne, définissez `sources.<nom>.url`.
+
+Une URL de proxy ou de source peut contenir des identifiants. amivuln les envoie
+à ce serveur et les masque, avec toute requête, partout où il affiche l'URL,
+`config show` compris ; d'un webhook, il n'affiche que l'hôte. Un secret écrit
+dans le chemin d'une URL de proxy ou de source n'est pas reconnu comme tel : ne
+l'y mettez pas.
 
 ## Pour les agents d'IA : le serveur MCP
 
@@ -334,6 +339,26 @@ qu'un miroir mort ne bloque pas l'analyse. Un hôte lent peut être ralenti
 volontairement avec `min_interval`, qui espace les requêtes vers le même hôte
 (par exemple `"100ms"`).
 
+`[general] timeout` (`10s` par défaut) limite chaque requête et le temps de
+connexion. La requête OSV (`/v1/querybatch`) attend la réponse au moins 45 s,
+car OSV travaille jusqu'à environ 20 s sur un seul paquet source : `linux`
+d'Ubuntu prend à peu près ce temps. Un `timeout` plus long s'applique aussi à la
+requête ; un plus court ne raccourcit pas cette attente. Une requête sans réponse
+à temps est répétée au plus une fois (aucune avec `retries = 0`), et les
+questions qui vérifient que les réponses sont complètes ne sont plus posées qu'au
+cache. Les avis cités par les réponses reçues sont toujours téléchargés. Là où
+une réponse manque, le cache ou la base hors ligne la remplace, et sans eux la
+source est incomplète. Les requêtes OSV ont leur propre disjoncteur : des
+requêtes en échec n'empêchent jamais de télécharger un avis. Avec les valeurs par
+défaut, un point d'accès qui accepte la connexion et reste muet est abandonné
+après environ 90 s, et un qui ne se connecte pas après environ 30 s.
+||||||| 813e089
+disjoncteur par point d'accès et est ignoré pour le reste d'une exécution
+(`cooldown`, 30 s par défaut), si bien qu'un miroir mort ne bloque pas
+l'analyse. Un hôte lent peut être ralenti volontairement avec `min_interval`,
+qui espace les requêtes vers le même hôte (par exemple `"100ms"`).
+
+
 L'ordre de repli est : point d'accès principal, puis miroirs, puis le cache,
 puis la base hors ligne installée (voir la section sur la base hors ligne), puis
 l'échec. `sources` dans chaque sortie dit lesquels ont répondu, leur âge, et si
@@ -379,6 +404,12 @@ d'elle et signale ces sources comme `stale`, si bien qu'un hôte isolé produit
 les mêmes formes de rapport avec des codes de sortie qui respectent toujours
 `--fail-on`. `amivuln db verify` se termine avec le code 65 quand une archive
 est altérée ; un `db pull` régressif se termine aussi avec 65.
+
+Ni les clés du cache ni la base ne contiennent les identifiants ou la requête
+d'une URL de source. Les versions jusqu'à la 1.3.1 les y écrivaient :
+reconstruisez une telle base avec une version plus récente et remplacez les
+secrets de toute base qui a été transmise. `amivuln cache clear` les retire du
+cache.
 
 La signature n'est volontairement pas intégrée : générez la clé du projet avec
 l'outil `minisign` et signez en dehors d'amivuln
@@ -489,7 +520,9 @@ correspondance CPE est choisie à la main (`nginx` correspond à `f5:nginx`,
 `curl` à `haxx:curl`) ; un produit que la table ne couvre pas est ignoré. La
 source est facultative (`sources.nvd.required = false` par défaut), donc un
 échec ne rend pas le résultat incomplet. La clé d'API facultative fait passer la
-limite de débit de 5 à 50 requêtes par 30 secondes.
+limite de débit de 5 à 50 requêtes par 30 secondes. La clé n'est envoyée qu'à
+`services.nvd.nist.gov` : quand `url` désigne une autre adresse, même un miroir,
+la clé n'est pas envoyée, et une exécution avec `--flatpak` le signale.
 
 ```toml
 [sources.nvd]

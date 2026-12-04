@@ -3,7 +3,9 @@
 ## What leaves the host
 
 Only the ecosystem, the package name and the version, in requests to the
-sources listed in [Data sources](sources.md). EPSS requests carry CVE ids. No
+sources listed in [Data sources](sources.md). EPSS requests carry CVE ids, and
+OSV is asked for each advisory by its id, which on Ubuntu includes the record of
+a CVE no advisory rates. No
 host name, path, user name or address is ever sent, and a test inspects every
 request to make sure of it. There is no telemetry and no update check.
 
@@ -18,6 +20,9 @@ request to make sure of it. There is no telemetry and no update check.
 - The Fedora metadata is checked against the SHA-256 in `repomd.xml`, so a
   mirror serving other bytes is rejected.
 - Network access uses HTTPS only, with rustls, and at most three redirects.
+- A request that carries a secret (the NVD API key, the webhook's bearer token,
+  credentials in a URL, or those of a proxy from the environment on a plain http
+  request) is not redirected to another scheme, host or port: it fails instead.
 
 ## Reporting a vulnerability
 

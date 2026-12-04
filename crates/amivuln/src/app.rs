@@ -10,10 +10,10 @@ use std::time::Duration;
 use amivuln_cache::Cache;
 use amivuln_core::i18n::{tr, tr_args};
 use amivuln_core::{
-    Condition, Ecosystem, ExitCode, FailOn, Finding, HostMeta, Policy, RunReport, exit_code,
-    is_complete,
+    Condition, Ecosystem, ExitCode, FailOn, Finding, HostMeta, PackageRef, Policy, RunReport,
+    SourceReport, Unresolved, exit_code, is_complete,
 };
-use amivuln_report::{Format, RenderOptions, render};
+use amivuln_report::{Format, RenderOptions, render, sanitize_terminal};
 use amivuln_resolve::parse_os_release;
 use clap::{CommandFactory, FromArgMatches};
 
@@ -22,6 +22,7 @@ use crate::config::{self, Config, parse_duration};
 use crate::notify::maybe_notify;
 use crate::scan::{evaluate, expand_targets, resolve_scope};
 use amivuln_sources::http::{HttpClient, HttpConfig};
+use amivuln_sources::redact;
 
 /// Process environment, injectable for tests.
 #[derive(Debug, Clone, Default)]
@@ -101,8 +102,25 @@ pub(crate) struct Settings {
     pub(crate) baseline: Option<amivuln_core::Baseline>,
 }
 
+/// Text that may quote input, made safe for a terminal. Further lines (a TOML
+/// error shows the line it stopped at) are indented, so what is quoted cannot
+/// pass for a line of the program's own.
+pub(crate) fn printable(text: &str) -> String {
+    text.trim_end_matches('\n')
+        .split('\n')
+        .map(sanitize_terminal)
+        .collect::<Vec<_>>()
+        .join("\n  ")
+}
+
+/// Writes a message to the diagnostic stream. Every message goes through here:
+/// paths, packages, files and servers put their own text into them.
+pub(crate) fn say(stderr: &mut dyn Write, message: &str) {
+    let _ = writeln!(stderr, "{}", printable(message));
+}
+
 pub(crate) fn usage(stderr: &mut dyn Write, msg: &str) -> ExitCode {
-    let _ = writeln!(stderr, "{}", tr_args("error.line", &[("message", &msg)]));
+    say(stderr, &tr_args("error.line", &[("message", &msg)]));
     ExitCode::Usage
 }
 
@@ -302,21 +320,15 @@ pub(crate) fn cpu_arch() -> &'static str {
 
 /// Runs the program and returns the process exit code.
 pub fn run(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
-    let mut command = crate::help::localize(Cli::command());
-    let parsed = command
-        .try_get_matches_from_mut(crate::cli::normalize_args(args))
-        .and_then(|m| Cli::from_arg_matches(&m));
-    let cli = match parsed {
+    let cli = match parse(args) {
         Ok(c) => c,
         Err(e) => {
             // clap prints help and version to stdout and errors to stderr.
-            let code = e.exit_code();
-            let text = e.render().to_string();
-            if code == 0 {
-                let _ = stdout.write_all(text.as_bytes());
+            if e.exit_code() == 0 {
+                let _ = stdout.write_all(e.render().to_string().as_bytes());
                 return ExitCode::Success;
             }
-            let _ = stderr.write_all(text.as_bytes());
+            let _ = stderr.write_all(usage_error(args, &e).as_bytes());
             return ExitCode::Usage;
         }
     };
@@ -329,17 +341,39 @@ pub fn run(args: &[String], env: &Env, stdout: &mut dyn Write, stderr: &mut dyn 
     if !buf.is_empty()
         && let Err(e) = write_atomic(&target, &buf)
     {
-        let _ = writeln!(
+        say(
             stderr,
-            "{}",
-            tr_args(
+            &tr_args(
                 "error.write_file",
-                &[("path", &target.display()), ("error", &e)]
-            )
+                &[("path", &target.display()), ("error", &e)],
+            ),
         );
         return ExitCode::Internal;
     }
     code
+}
+
+fn parse(args: &[String]) -> Result<Cli, clap::Error> {
+    crate::help::localize(Cli::command())
+        .try_get_matches_from_mut(crate::cli::normalize_args(args))
+        .and_then(|m| Cli::from_arg_matches(&m))
+}
+
+/// The text of a rejected command line, which quotes its arguments. It is the
+/// error for the sanitized arguments, so that an argument cannot add lines to
+/// it; the lines are cleaned in any case.
+fn usage_error(args: &[String], error: &clap::Error) -> String {
+    let safe: Vec<String> = args.iter().map(|a| sanitize_terminal(a)).collect();
+    let text = match parse(&safe) {
+        Err(again) if again.exit_code() != 0 => again.render().to_string(),
+        _ => error.render().to_string(),
+    };
+    text.split_inclusive('\n')
+        .map(|line| match line.strip_suffix('\n') {
+            Some(line) => format!("{}\n", sanitize_terminal(line)),
+            None => sanitize_terminal(line),
+        })
+        .collect()
 }
 
 /// Writes through a temporary file in the same directory and renames it, so a
@@ -369,8 +403,8 @@ fn dispatch(cli: &Cli, env: &Env, stdout: &mut dyn Write, stderr: &mut dyn Write
         Some(Command::Cve { ids }) => crate::commands::cve(cli, ids, env, stdout, stderr),
         Some(Command::Pending) => crate::commands::pending(cli, env, stdout, stderr),
         Some(Command::Services) => crate::commands::services(cli, env, stdout, stderr),
-        Some(Command::Mcp) => mcp_cmd(cli, env, stdout),
-        Some(Command::Tui) => crate::tui::run(env, stderr),
+        Some(Command::Mcp) => mcp_cmd(cli, env, stdout, stderr),
+        Some(Command::Tui) => crate::tui::run(cli, env, stderr),
         Some(Command::Db { action }) => db_cmd(action, &cli.global, env, stdout, stderr),
         Some(Command::Restart) => crate::commands::restart(cli, env, stdout, stderr),
         None => check(cli, &cli.targets, cli.all, env, stdout, stderr),
@@ -434,7 +468,7 @@ fn config_cmd(
         }
         return match std::fs::write(&target, config::TEMPLATE) {
             Ok(()) => {
-                let _ = writeln!(out, "wrote {}", target.display());
+                let _ = writeln!(out, "{}", printable(&format!("wrote {}", target.display())));
                 ExitCode::Success
             }
             Err(e) => usage(err, &format!("{}: {e}", target.display())),
@@ -449,13 +483,28 @@ fn config_cmd(
         |p| p.display().to_string(),
     );
     if matches!(action, ConfigAction::Validate) {
-        let _ = writeln!(out, "configuration is valid ({source})");
+        let _ = writeln!(
+            out,
+            "configuration is valid ({})",
+            sanitize_terminal(&source)
+        );
         return ExitCode::Success;
     }
-    let _ = writeln!(out, "# source: {source}");
-    match s.config.to_toml() {
+    let _ = writeln!(out, "# source: {}", sanitize_terminal(&source));
+    let shown = s.config.redacted();
+    if shown != s.config {
+        let _ = writeln!(
+            out,
+            "# hidden values: URL credentials and queries, and the webhook path"
+        );
+    }
+    match shown.to_toml() {
         Ok(t) => {
-            let _ = out.write_all(t.as_bytes());
+            // A configuration found in the working directory is not the user's
+            // own text.
+            for line in t.lines() {
+                let _ = writeln!(out, "{}", sanitize_terminal(line));
+            }
             ExitCode::Success
         }
         Err(e) => usage(err, &e.0),
@@ -503,11 +552,16 @@ fn db_cmd(
                     ),
                 );
             }
+            // The database goes to other machines: no secret an earlier version
+            // left in a key, or in the free pages of the file, goes with it.
+            if let Err(e) = Cache::open(&path).and_then(|c| c.forget(redact::key_holds_secret)) {
+                return usage(err, &format!("{}: {e}", path.display()));
+            }
             let manifest =
                 amivuln_cache::offline::pack(&path, output, env!("CARGO_PKG_VERSION"), env.now);
             match manifest {
                 Ok(m) => print_manifest(out, &m, output),
-                Err(e) => return data_or_usage_error(err, &e),
+                Err(e) => return data_or_usage_error(err, &e, output),
             }
         }
         DbAction::Pull {
@@ -543,12 +597,12 @@ fn db_cmd(
                 Ok(v) => v,
                 Err(e) => {
                     cleanup();
-                    return data_or_usage_error(err, &e);
+                    return data_or_usage_error(err, &e, &staged);
                 }
             };
             if let Err(e) = amivuln_cache::offline::install(&dir, &verified, *force) {
                 cleanup();
-                return data_or_usage_error(err, &e);
+                return data_or_usage_error(err, &e, &staged);
             }
             cleanup();
             print_manifest(out, &verified.manifest, &dir.join("db.sqlite"));
@@ -556,7 +610,7 @@ fn db_cmd(
         DbAction::Verify { archive, key, sig } => {
             match amivuln_cache::offline::verify_archive(archive, key.as_deref(), sig.as_deref()) {
                 Ok(v) => print_manifest(out, &v.manifest, archive),
-                Err(e) => return data_or_usage_error(err, &e),
+                Err(e) => return data_or_usage_error(err, &e, archive),
             }
         }
         DbAction::Info { archive } => {
@@ -564,7 +618,7 @@ fn db_cmd(
             // meaningful manifest to print.
             match amivuln_cache::offline::verify_archive(archive, None, None) {
                 Ok(v) => print_manifest(out, &v.manifest, archive),
-                Err(e) => return data_or_usage_error(err, &e),
+                Err(e) => return data_or_usage_error(err, &e, archive),
             }
         }
     }
@@ -572,26 +626,40 @@ fn db_cmd(
 }
 
 fn print_manifest(out: &mut dyn Write, manifest: &amivuln_cache::offline::Manifest, path: &Path) {
-    let _ = writeln!(
-        out,
-        "{}",
-        tr_args(
-            "info.manifest",
-            &[
-                ("path", &path.display()),
-                ("created", &manifest.created_at),
-                ("tool", &manifest.tool_version),
-                ("entries", &manifest.entries),
-                ("bytes", &manifest.bytes),
-                ("sha256", &manifest.db_sha256),
-            ],
-        )
+    // Whoever built the archive wrote the manifest.
+    let text = tr_args(
+        "info.manifest",
+        &[
+            ("path", &sanitize_terminal(&path.display().to_string())),
+            ("created", &sanitize_terminal(&manifest.created_at)),
+            ("tool", &sanitize_terminal(&manifest.tool_version)),
+            ("entries", &manifest.entries),
+            ("bytes", &manifest.bytes),
+            ("sha256", &sanitize_terminal(&manifest.db_sha256)),
+        ],
     );
+    let _ = writeln!(out, "{text}");
+}
+
+/// `given`, a path from the command line, as it may be shown: someone may put a
+/// URL where a file is expected, and its secrets are not repeated.
+fn shown_path(given: &str) -> String {
+    if given.contains("://") {
+        redact::url(given)
+    } else {
+        given.to_owned()
+    }
 }
 
 /// Usage for missing files, data error for integrity failures.
-fn data_or_usage_error(err: &mut dyn Write, e: &amivuln_cache::offline::OfflineError) -> ExitCode {
-    let _ = writeln!(err, "{}", tr_args("error.line", &[("message", e)]));
+fn data_or_usage_error(
+    err: &mut dyn Write,
+    e: &amivuln_cache::offline::OfflineError,
+    archive: &Path,
+) -> ExitCode {
+    let given = archive.display().to_string();
+    let message = e.to_string().replace(&given, &shown_path(&given));
+    say(err, &tr_args("error.line", &[("message", &message)]));
     match e {
         // A missing input is a usage error; corrupted content is data error.
         amivuln_cache::offline::OfflineError::NotFound(_) => ExitCode::Usage,
@@ -610,10 +678,9 @@ fn fetch_archive(
     if !source.starts_with("https://") {
         let path = PathBuf::from(source);
         if !path.is_file() {
-            let _ = writeln!(
+            say(
                 err,
-                "{}",
-                tr_args("error.not_exist", &[("path", &path.display())])
+                &tr_args("error.not_exist", &[("path", &shown_path(source))]),
             );
             return Err(ExitCode::Usage);
         }
@@ -624,7 +691,7 @@ fn fetch_archive(
         ..HttpConfig::default()
     })
     .map_err(|e| {
-        let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &e)]));
+        say(err, &tr_args("error.line", &[("message", &e)]));
         ExitCode::Usage
     })?;
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -632,7 +699,7 @@ fn fetch_archive(
         .enable_io()
         .build()
         .map_err(|e| {
-            let _ = writeln!(err, "{}", tr_args("error.runtime", &[("error", &e)]));
+            say(err, &tr_args("error.runtime", &[("error", &e)]));
             ExitCode::Internal
         })?;
     let staged = env
@@ -656,7 +723,7 @@ fn fetch_archive(
         Ok(_) => Ok((staged, true)),
         Err(msg) => {
             let _ = std::fs::remove_file(&staged);
-            let _ = writeln!(err, "{}", tr_args("error.line", &[("message", &msg)]));
+            say(err, &tr_args("error.line", &[("message", &msg)]));
             Err(ExitCode::Internal)
         }
     }
@@ -685,21 +752,18 @@ fn cache_cmd(
     };
     let result = match action {
         CacheAction::Info => cache.info().map(|i| {
-            let _ = writeln!(
-                out,
-                "{}",
-                tr_args(
-                    "info.cache",
-                    &[
-                        ("path", &path.display()),
-                        ("entries", &i.entries),
-                        ("bytes", &i.bytes),
-                    ],
-                )
+            let text = tr_args(
+                "info.cache",
+                &[
+                    ("path", &path.display()),
+                    ("entries", &i.entries),
+                    ("bytes", &i.bytes),
+                ],
             );
+            let _ = writeln!(out, "{}", printable(&text));
         }),
         CacheAction::Clear => cache.clear().map(|()| {
-            let _ = writeln!(out, "cleared {}", path.display());
+            let _ = writeln!(out, "{}", printable(&format!("cleared {}", path.display())));
         }),
     };
     match result {
@@ -721,9 +785,30 @@ pub(crate) fn today(env: &Env) -> String {
 pub(crate) struct CheckMode {
     /// Whole-scope scan: leave out clean targets and total them.
     pub(crate) hide_clean: bool,
-    /// An unresolved target fails the run (exit 3). Off for scans whose
-    /// targets are discovered, such as services, where some are not packages.
-    pub(crate) unresolved_is_fatal: bool,
+    /// The command's own targets were found on the host, not asked for:
+    /// services, where one that no package owns does not fail the run.
+    pub(crate) discovered: bool,
+}
+
+/// True only when every required source answered and every input was checked:
+/// anything else must not read as a clean result.
+pub(crate) fn result_complete(sources: &[SourceReport], unresolved: &[Unresolved]) -> bool {
+    is_complete(sources) && unresolved.is_empty()
+}
+
+/// Whether the inputs that stayed unresolved fail the run (exit 3). Of the
+/// `discovered` targets, one that no package owns (`not_owned`) is listed and
+/// not fatal. Everything else is: an input the user asked for, a lookup that
+/// broke, or discovered targets of which not one could be checked.
+fn unresolved_fails(
+    resolved: &[(String, PackageRef)],
+    unresolved: &[Unresolved],
+    discovered: &[String],
+    not_owned: &[String],
+) -> bool {
+    let tolerated = |input: &String| discovered.contains(input) && not_owned.contains(input);
+    unresolved.iter().any(|u| !tolerated(&u.input))
+        || (!discovered.is_empty() && !resolved.iter().any(|(input, _)| discovered.contains(input)))
 }
 
 fn check(
@@ -736,7 +821,7 @@ fn check(
 ) -> ExitCode {
     let mode = CheckMode {
         hide_clean: all,
-        unresolved_is_fatal: true,
+        discovered: false,
     };
     check_with(cli, subcommand_targets, all, mode, env, out, err)
 }
@@ -773,11 +858,24 @@ pub(crate) fn check_with(
         );
     }
 
-    let (resolved, unresolved) =
-        match resolve_scope(cli, &targets, all, eco, s.config.general.exec_version_probe) {
-            Ok(v) => v,
-            Err(m) => return usage(err, &m),
-        };
+    let mut not_owned = Vec::new();
+    let (resolved, unresolved) = match resolve_scope(
+        cli,
+        &targets,
+        all,
+        eco,
+        s.config.general.exec_version_probe,
+        &mut not_owned,
+    ) {
+        Ok(v) => v,
+        Err(m) => return usage(err, &m),
+    };
+    let discovered = if mode.discovered {
+        subcommand_targets
+    } else {
+        &[]
+    };
+    let fatal = unresolved_fails(&resolved, &unresolved, discovered, &not_owned);
     let ev = match evaluate(cli, &s, env, eco, &resolved, &[], err) {
         Ok(v) => v,
         Err(code) => return code,
@@ -797,7 +895,7 @@ pub(crate) fn check_with(
         generated_at: jiff::Timestamp::from_second(env.now)
             .map_or_else(|_| "1970-01-01T00:00:00Z".to_owned(), |t| t.to_string()),
         host: host_meta(eco),
-        complete: is_complete(&sources),
+        complete: result_complete(&sources, &unresolved),
         suppressed,
         sources,
         targets: targets_out,
@@ -818,7 +916,7 @@ pub(crate) fn check_with(
         // goes on to its verdict: a reader that stops early must not turn a
         // violating run into a passing one.
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            let _ = writeln!(err, "{}", tr_args("error.write_report", &[("error", &e)]));
+            say(err, &tr_args("error.write_report", &[("error", &e)]));
             return ExitCode::Internal;
         }
     }
@@ -826,7 +924,7 @@ pub(crate) fn check_with(
     warn_unjudged(cli, &s, &judged, err);
     let violated = s.policy.violated_by(&judged);
     maybe_notify(&report, &s, violated, err);
-    exit_for(&report, &s, mode)
+    exit_for(&report, &s, fatal)
 }
 
 /// Says on stderr when `--fail-on` passes over findings only because no source
@@ -834,7 +932,7 @@ pub(crate) fn check_with(
 pub(crate) fn warn_unjudged(cli: &Cli, s: &Settings, findings: &[Finding], err: &mut dyn Write) {
     let n = s.policy.unjudged(findings);
     if n > 0 && !cli.global.quiet {
-        let _ = writeln!(err, "{}", tr_args("warning.unjudged", &[("n", &n)]));
+        say(err, &tr_args("warning.unjudged", &[("n", &n)]));
     }
 }
 
@@ -865,19 +963,30 @@ fn policy_findings(report: &RunReport, s: &Settings) -> Vec<Finding> {
     }
 }
 
-fn exit_for(report: &RunReport, s: &Settings, mode: CheckMode) -> ExitCode {
-    let mut conditions = Vec::new();
-    if !report.complete && s.config.policy.fail_on_incomplete {
-        conditions.push(Condition::Incomplete);
-    }
-    if mode.unresolved_is_fatal && !report.unresolved.is_empty() {
-        conditions.push(Condition::Unresolved);
-    }
+fn exit_for(report: &RunReport, s: &Settings, unresolved: bool) -> ExitCode {
+    let mut conditions = run_conditions(s, &report.sources, unresolved);
     let findings: Vec<Finding> = policy_findings(report, s);
     if s.policy.violated_by(&findings) {
         conditions.push(Condition::Violation);
     }
     exit_code(&conditions)
+}
+
+/// What a run could not see: a required source (exit 2) and, when
+/// `unresolved`, an input (exit 3).
+pub(crate) fn run_conditions(
+    s: &Settings,
+    sources: &[SourceReport],
+    unresolved: bool,
+) -> Vec<Condition> {
+    let mut conditions = Vec::new();
+    if !is_complete(sources) && s.config.policy.fail_on_incomplete {
+        conditions.push(Condition::Incomplete);
+    }
+    if unresolved {
+        conditions.push(Condition::Unresolved);
+    }
+    conditions
 }
 
 pub(crate) fn host_meta(eco: Ecosystem) -> HostMeta {
@@ -912,7 +1021,15 @@ pub(crate) fn host_meta(eco: Ecosystem) -> HostMeta {
 /// Runs `amivuln mcp`: reads requests from stdin, answers on `stdout`. Each
 /// tool call re-enters [`run`] with a fixed command line and the settings
 /// that make sense for an agent (`--config`, `--offline`, `--no-cache`).
-fn mcp_cmd(cli: &Cli, env: &Env, stdout: &mut dyn Write) -> ExitCode {
+fn mcp_cmd(cli: &Cli, env: &Env, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
+    // Each tool names its own inputs; one given here would be dropped.
+    let mut unread = crate::commands::host_inputs(&cli.global);
+    if cli.global.distro.is_some() {
+        unread.push("--distro");
+    }
+    if let Err(m) = crate::commands::refuse_unread("mcp", &unread) {
+        return usage(stderr, &m);
+    }
     let mut forwarded: Vec<String> = Vec::new();
     if let Some(c) = &cli.global.config {
         forwarded.extend(["--config".to_owned(), c.display().to_string()]);
@@ -944,6 +1061,41 @@ fn mcp_cmd(cli: &Cli, env: &Env, stdout: &mut dyn Write) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn missed(input: &str) -> amivuln_core::Unresolved {
+        amivuln_core::Unresolved {
+            input: input.to_owned(),
+            reason: "why".to_owned(),
+        }
+    }
+
+    /// `services` lists a service no package owns without failing; an input the
+    /// user asked for, a broken lookup, or no service checked at all do fail.
+    #[test]
+    fn only_a_service_no_package_owns_is_not_fatal() {
+        let pkg = amivuln_resolve::from_name_version(Ecosystem::Fedora(44), "a", "1-1").unwrap();
+        let checked = [("a.service".to_owned(), pkg)];
+        let units = ["a.service".to_owned(), "own.service".to_owned()];
+        let owned = ["own.service".to_owned()];
+        let fails = |unresolved: &[amivuln_core::Unresolved]| {
+            unresolved_fails(&checked, unresolved, &units, &owned)
+        };
+        assert!(!fails(&[]));
+        assert!(!fails(&[missed("own.service")]));
+        // Another kind of failure of a service, and an input the user named.
+        assert!(fails(&[missed("slow.service")]));
+        assert!(fails(&[missed("own.service"), missed("--container web")]));
+        // Not one service was checked.
+        assert!(unresolved_fails(
+            &[],
+            &[missed("own.service")],
+            &units,
+            &owned
+        ));
+        // `check`: every target was asked for.
+        assert!(unresolved_fails(&checked, &[missed("ghost")], &[], &owned));
+        assert!(!unresolved_fails(&checked, &[], &[], &[]));
+    }
 
     /// A release written with a leading zero keeps it: this is the string a
     /// consumer of the JSON compares with /etc/os-release.

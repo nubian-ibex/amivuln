@@ -1225,21 +1225,25 @@ fn restart_reads_proc_without_a_package_manager_and_emits_valid_json() {
         .args(["restart", "-f", "json"])
         .output()
         .unwrap();
-    // 0 when nothing runs a replaced file, 1 when something does (a CI runner
-    // may have just been updated); never an error.
-    assert!(
-        matches!(out.status.code(), Some(0 | 1)),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
     let v = json(&out);
     assert_eq!(v["kind"], "restart");
     assert!(v["inspected"].as_u64().unwrap() >= 1);
-    let schema: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../docs/book/src/schema/restart-v1.json"
-    ))
-    .unwrap();
-    let _ = schema;
+    // Without root some processes cannot be read: that is not "complete".
+    let complete = v["unreadable"] == 0;
+    assert_eq!(v["complete"], complete, "{v}");
+    // 1 when something runs a replaced file (a CI runner may have just been
+    // updated); else 0 only when every process was inspected, 3 when not.
+    let expected = match (v["items"].as_array().unwrap().is_empty(), complete) {
+        (false, _) => 1,
+        (true, true) => 0,
+        (true, false) => 3,
+    };
+    assert_eq!(
+        out.status.code(),
+        Some(expected),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1714,6 +1718,61 @@ async fn osv_advisories_stay_with_the_package_they_were_found_for() {
     assert!(ids("curl").is_empty(), "curl inherited {:?}", ids("curl"));
 }
 
+/// Red Hat files kernel-rt under the nfv and realtime repositories only.
+#[tokio::test(flavor = "multi_thread")]
+// TODO(date): RHEL 9 ends in 2032; update the mock and --distro then.
+async fn rhel_real_time_kernel_is_judged_by_the_repository_that_ships_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/querybatch"))
+        .respond_with(|req: &wiremock::Request| {
+            let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let results: Vec<_> = asked["queries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|q| {
+                    let hit = q["package"]["ecosystem"] == "Red Hat:enterprise_linux:9::nfv"
+                        && q["package"]["name"] == "kernel-rt-core";
+                    if hit {
+                        serde_json::json!({"vulns": [{"id": "RHSA-2099:0001"}]})
+                    } else {
+                        serde_json::json!({})
+                    }
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "results": results }))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/vulns/RHSA-2099:0001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "RHSA-2099:0001",
+            "upstream": ["CVE-2099-0001"],
+            "affected": [{
+                "package": {"ecosystem": "Red Hat:enterprise_linux:9::nfv", "name": "kernel-rt-core"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0:5.14.0-700.1.1.el9"}]}]
+            }]
+        })))
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("cfg.toml"),
+        format!(
+            "[network]\nallow_insecure_http = true\n[sources.distro]\nurl = \"{}\"\n\
+             [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n\
+             [sources.rhel_unpatched]\nenabled = false\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let (code, v) = ask_ubuntu(&home, "rhel:9", "kernel-rt-core@5.14.0-70.13.1.el9_0").await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["id"], "CVE-2099-0001", "{v}");
+}
+
 /// A RHEL host also sees the CVEs Red Hat has not fixed, from its OVAL file; the
 /// file is read once and the second run answers from the cache.
 #[tokio::test(flavor = "multi_thread")]
@@ -1903,6 +1962,76 @@ async fn opensuse_packages_are_judged_by_the_advisories_of_their_source() {
     let fixed = ask(&inv);
     let v: serde_json::Value = serde_json::from_slice(&fixed.stdout).unwrap();
     assert_eq!(v["targets"][0]["findings"], serde_json::json!([]), "{v}");
+}
+
+/// No GLSA covers a kernel package any more: one in scope makes the result
+/// incomplete and is named, while the packages around it are judged as before.
+#[test]
+fn a_gentoo_kernel_is_never_read_as_clean() {
+    let home = tempfile::tempdir().unwrap();
+    let glsa = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/glsa");
+    let cfg = home.path().join("cfg.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "[sources.distro]\npath = \"{}\"\nrequired = false\n[sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+            glsa.display()
+        ),
+    )
+    .unwrap();
+    let inv = home.path().join("inv.txt");
+    let ask = |list: &str, command: &[&str]| {
+        std::fs::write(&inv, list).unwrap();
+        let out = Command::cargo_bin("amivuln")
+            .unwrap()
+            .env_clear()
+            .env("HOME", home.path())
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env("PATH", "/nonexistent")
+            .args(command)
+            .args(["--config"])
+            .arg(&cfg)
+            .args(["--packages-from"])
+            .arg(&inv)
+            .args(["--distro", "gentoo", "-f", "json"])
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), report)
+    };
+    let list = "sys-kernel/gentoo-sources@6.12.41\nsys-kernel/linux-argent@6.12.115\ndev-python/joblib@1.1.0\n";
+    for command in [&[][..], &["pending"], &["cve", "CVE-2024-1086"]] {
+        let (code, v) = ask(list, command);
+        assert_eq!(code, Some(2), "{command:?} {v}");
+        assert_eq!(v["complete"], false, "{v}");
+        let source = &v["sources"][0];
+        assert_eq!(source["id"], "glsa");
+        assert_eq!(source["status"], "failed", "{v}");
+        let detail = source["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("sys-kernel/gentoo-sources 6.12.41")
+                && detail.contains("sys-kernel/linux-argent 6.12.115")
+                && !detail.contains("joblib"),
+            "{detail}"
+        );
+    }
+    // What the advisories do say is still reported.
+    let (_, v) = ask(list, &[]);
+    assert!(
+        v["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["findings"][0]["id"] == "CVE-2022-21797"),
+        "{v}"
+    );
+    // Neither a virtual, the headers, the firmware nor the tools are kernels.
+    let (code, v) = ask(
+        "sys-kernel/linux-headers@6.18\nsys-kernel/linux-firmware@20261019\nsys-kernel/dracut@112\nsys-kernel/genkernel@4.3.17\nsys-kernel/genkernel-next@68\nsys-kernel/installkernel@70-r1\nvirtual/linux-sources@3-r13\nvirtual/dist-kernel@6.12.41\n",
+        &[],
+    );
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
 }
 
 /// A Gentoo list is judged by the GLSAs of a directory, offline, per slot; and
@@ -2151,6 +2280,112 @@ async fn a_failed_mitigation_lookup_is_reported_not_read_as_none() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+/// The credentials of a proxy named in the environment travel with a plain
+/// http request, so they must not leave with it when a redirect leads away.
+#[tokio::test(flavor = "multi_thread")]
+async fn proxy_credentials_do_not_reach_a_host_a_redirect_leads_to() {
+    let (proxy, direct) = (MockServer::start().await, MockServer::start().await);
+    Mock::given(method("GET"))
+        .and(path("/arch.json"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/one", direct.uri()).as_str()),
+        )
+        .mount(&proxy)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/one"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/two"))
+        .mount(&direct)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/two"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(ARCH_JSON))
+        .mount(&direct)
+        .await;
+    let sb = Sandbox::new(&proxy.uri(), "/unused");
+    let file = sb.path().join("proxied.toml");
+    std::fs::write(
+        &file,
+        "[network]\nallow_insecure_http = true\nretries = 0\n\
+         [sources.distro]\nurl = \"http://source.invalid/arch.json\"\n\
+         [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+    )
+    .unwrap();
+    let through = proxy.uri().replace("http://", "http://user:FAKE@");
+    let mut cmd = sb.cmd_opts(false);
+    cmd.env("HTTP_PROXY", through)
+        .env("NO_PROXY", "127.0.0.1")
+        .arg("--config")
+        .arg(&file);
+    let out = run(cmd, vec!["djvulibre@3.5.28-6", "--distro", "arch"]).await;
+    // The proxy was given its credentials; nothing else was asked.
+    let asked = proxy.received_requests().await.unwrap();
+    assert!(asked[0].headers.contains_key("proxy-authorization"));
+    let reached = direct.received_requests().await.unwrap();
+    assert!(reached.is_empty(), "{reached:?}");
+    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+}
+
+/// The NVD key is for the NVD: a mirror named in the configuration is another
+/// service, and the run says that it is not sent there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_nvd_key_is_not_sent_to_a_mirror() {
+    let mirror = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"totalResults": 0, "vulnerabilities": []})),
+        )
+        .mount(&mirror)
+        .await;
+    let sb = Sandbox::new(&mirror.uri(), "/unused");
+    let system = sb.path().join("system");
+    let branch = system.join("runtime/org.example.Platform/x86_64/1.0");
+    std::fs::create_dir_all(branch.join("c0ffee/files")).unwrap();
+    std::fs::write(
+        branch.join("c0ffee/files/manifest.json"),
+        r#"{"modules":[{"name":"bash.bst","x-cpe":{"vendor":"gnu","product":"bash","version":"5.3"}}]}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("c0ffee", branch.join("active")).unwrap();
+    let key = sb.path().join("key");
+    std::fs::write(&key, "FAKE-nvd-key\n").unwrap();
+    let file = sb.path().join("mirror.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "[network]\nallow_insecure_http = true\n[sources.nvd]\nurl = \"{}\"\n\
+             api_key_file = \"{}\"\n[sources.kev]\nenabled = false\n\
+             [sources.epss]\nenabled = false\n",
+            mirror.uri(),
+            key.display()
+        ),
+    )
+    .unwrap();
+    let scan = |extra: &[&'static str]| {
+        let mut cmd = sb.cmd_opts(false);
+        cmd.env("FLATPAK_SYSTEM_DIR", &system)
+            .env("FLATPAK_USER_DIR", sb.path().join("nobody"))
+            .arg("--config")
+            .arg(&file)
+            .args(["--flatpak", "--distro", "fedora:44", "--no-cache"])
+            .args(extra);
+        cmd
+    };
+    let said =
+        |o: &std::process::Output| format!("{}{}", stdout(o), String::from_utf8_lossy(&o.stderr));
+    let out = run(scan(&[]), Vec::new()).await;
+    let asked = mirror.received_requests().await.unwrap();
+    assert!(!asked.is_empty(), "{}", said(&out));
+    assert!(asked.iter().all(|r| !r.headers.contains_key("apikey")));
+    let warned = String::from_utf8_lossy(&out.stderr);
+    assert!(warned.contains("NVD API key is not sent"), "{warned}");
+    assert!(!said(&out).contains("FAKE"), "{}", said(&out));
+    let quiet = run(scan(&["--quiet"]), Vec::new()).await;
+    assert!(quiet.stderr.is_empty(), "{}", said(&quiet));
+}
+
 /// `--flatpak` reads the runtimes of an installation, asks the NVD for each
 /// component's upstream version, and applies the builder's own statements.
 #[tokio::test(flavor = "multi_thread")]
@@ -2273,7 +2508,7 @@ async fn flatpak_runtimes_are_judged_by_the_nvd_and_the_builders_notes() {
         note.contains("1 runtimes have no manifest.json") && note.contains("org.example.Locale"),
         "{note}"
     );
-    assert_eq!(v["complete"], true);
+    assert_eq!(v["complete"], false, "an extension was not checked");
     assert_eq!(out.status.code(), Some(3), "an unresolved target is exit 3");
 
     // The VEX and SBOM say what the builder settled.
@@ -3291,6 +3526,8 @@ async fn a_rhel_10_without_a_minor_release_is_never_complete() {
 /// Rocky Linux files many advisories under the source package alone, so a
 /// package given without one cannot be called complete.
 #[tokio::test(flavor = "multi_thread")]
+// TODO(date): the release ends in 2032; move the mock and --distro to a
+// newer-than-the-table release then (the mock matches by prefix today).
 async fn a_rocky_package_without_its_source_is_never_complete() {
     let (server, home) = rhel10_osv().await;
     Mock::given(method("POST"))
@@ -3407,6 +3644,7 @@ async fn an_alma_10_result_is_never_complete() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+// TODO(date): release 10 ends in 2035; update the mock and --distro then.
 async fn a_rocky_10_result_is_a_complete_lower_bound() {
     let (_server, home) = el10_osv("Rocky Linux:10", true).await;
     let (code, v) = ask_ubuntu(
@@ -3622,6 +3860,128 @@ async fn a_new_leap_with_only_kernel_advisories_is_covered() {
     assert_eq!(v["complete"], true, "{v}");
 }
 
+/// OSV answering Tumbleweed's two kernel sources and one Leap package, each
+/// with one advisory under its own name only.
+async fn opensuse_kernel_osv() -> (MockServer, tempfile::TempDir) {
+    let advisories = [
+        (
+            "openSUSE:Tumbleweed",
+            "kernel-source",
+            "2099:0001",
+            "7.3.3-1.1",
+        ),
+        (
+            "openSUSE:Tumbleweed",
+            "kernel-source-longterm",
+            "2099:0002",
+            "6.18.16-1.1",
+        ),
+        (
+            "openSUSE:Leap 98.1",
+            "kernel-default",
+            "2099:0003",
+            "6.12.0-160100.8.1",
+        ),
+        // What the coverage probe finds when the kernel asked about is fixed.
+        ("openSUSE:Tumbleweed", "openssl-3", "2099:0004", "3.0.0-1.1"),
+    ];
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/querybatch"))
+        .respond_with(move |req: &wiremock::Request| {
+            let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let results: Vec<_> = asked
+                .get("queries")
+                .and_then(serde_json::Value::as_array)
+                .unwrap()
+                .iter()
+                .map(|q| {
+                    let found: Vec<_> = advisories
+                        .iter()
+                        .filter(|(eco, name, _, fixed)| {
+                            q.pointer("/package/ecosystem").unwrap() == eco
+                                && q.pointer("/package/name").unwrap() == name
+                                && q.get("version").unwrap() != fixed
+                                && q.get("version").unwrap() != "7.3.5-2.2"
+                        })
+                        .map(|(_, _, id, _)| serde_json::json!({"id": format!("openSUSE-SU-{id}-1")}))
+                        .collect();
+                    serde_json::json!({ "vulns": found })
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "results": results }))
+        })
+        .mount(&server)
+        .await;
+    for (eco, name, id, fixed) in advisories {
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/vulns/openSUSE-SU-{id}-1")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": format!("openSUSE-SU-{id}-1"),
+                "upstream": [format!("CVE-{}", id.replace(':', "-"))],
+                "affected": [{
+                    "package": {"name": name, "ecosystem": eco},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": fixed}]}]
+                }]
+            })))
+            .mount(&server)
+            .await;
+    }
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("cfg.toml"),
+        format!(
+            "[network]\nallow_insecure_http = true\n[sources.distro]\nurl = \"{}\"\n\
+             [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    (server, home)
+}
+
+/// Tumbleweed files kernel advisories under the source that ships the kernel
+/// tree, while each flavor comes from a `.nosrc.rpm` of its own name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tumbleweed_kernel_flavor_is_judged_by_its_kernel_source() {
+    let (_server, home) = opensuse_kernel_osv().await;
+    for (target, cve) in [
+        (
+            "pkg:rpm/opensuse/kernel-default@6.4.0-1.1?upstream=kernel-default-6.4.0-1.1.nosrc.rpm",
+            "CVE-2099-0001",
+        ),
+        (
+            "pkg:rpm/opensuse/kernel-longterm@6.12.1-1.1?upstream=kernel-longterm-6.12.1-1.1.nosrc.rpm",
+            "CVE-2099-0002",
+        ),
+        ("kernel-default@6.4.0-1.1", "CVE-2099-0001"),
+        ("kernel-longterm@6.12.1-1.1", "CVE-2099-0002"),
+    ] {
+        let (code, v) = ask_ubuntu(&home, "opensuse:tumbleweed", target).await;
+        assert_eq!(code, Some(0), "{target}: {v}");
+        assert_eq!(v["complete"], true, "{target}: {v}");
+        let findings = v["targets"][0]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{target}: {v}");
+        assert_eq!(findings[0]["id"], cve, "{target}: {v}");
+    }
+    // A build past the fix is clean, and its name alone does not make it unknown.
+    let (code, v) = ask_ubuntu(&home, "opensuse:tumbleweed", "kernel-default@7.3.5-2.2").await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["targets"][0]["findings"], serde_json::json!([]), "{v}");
+}
+
+/// A binary of a `.nosrc.rpm` source is asked about under that source.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binary_of_a_nosrc_source_is_judged_by_it() {
+    let (_server, home) = opensuse_kernel_osv().await;
+    let target = "pkg:rpm/opensuse/kernel-default-devel@6.12.0-160100.5.1\
+                  ?upstream=kernel-default-6.12.0-160100.5.1.nosrc.rpm";
+    let (code, v) = ask_ubuntu(&home, "opensuse:98.1", target).await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["id"], "CVE-2099-0003", "{v}");
+}
+
 /// OSV is asked about the source package at the source package's version.
 #[tokio::test(flavor = "multi_thread")]
 async fn osv_is_asked_the_source_version_of_a_deb_package() {
@@ -3660,4 +4020,931 @@ async fn an_empty_list_or_sbom_is_never_read_as_clean() {
         assert_eq!(out.status.code(), Some(3), "{flag}: {v}");
         assert_eq!(v["unresolved"][0]["input"], flag, "{v}");
     }
+}
+
+/// Whether the bytes of `file` hold `needle`.
+fn file_holds(file: &Path, needle: &str) -> bool {
+    std::fs::read(file)
+        .unwrap()
+        .windows(needle.len())
+        .any(|w| w == needle.as_bytes())
+}
+
+/// Everything a run printed.
+fn printed(o: &std::process::Output) -> String {
+    format!("{}{}", stdout(o), String::from_utf8_lossy(&o.stderr))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_show_hides_credentials_and_keeps_hosts() {
+    use std::fmt::Write as _;
+    let server = MockServer::start().await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let url = |name: &str| format!("https://FAKEUSER:FAKEPASS@{name}.example/x?t=FAKEQUERY");
+    let mut config = format!(
+        "[network]\nproxy = \"{}\"\n[notify]\nwebhook = \"https://hooks.example/FAKEPATH\"\n",
+        url("proxy")
+    );
+    let mut hosts = vec!["proxy".to_owned(), "hooks".to_owned()];
+    for source in [
+        "distro",
+        "kev",
+        "epss",
+        "osv",
+        "nvd",
+        "mitigations",
+        "rhel_unpatched",
+    ] {
+        let host = source.replace('_', "-");
+        let mirror = format!("{host}-mirror");
+        writeln!(config, "[sources.{source}]\nurl = \"{}\"", url(&host)).unwrap();
+        hosts.push(host);
+        if source != "mitigations" {
+            writeln!(config, "fallback = [\"{}\"]", url(&mirror)).unwrap();
+            hosts.push(mirror);
+        }
+    }
+    let file = sb.path().join("secrets.toml");
+    std::fs::write(&file, config).unwrap();
+    let mut cmd = sb.cmd_opts(false);
+    cmd.arg("--config").arg(&file);
+    let out = run(cmd, vec!["config", "show"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    let shown = printed(&out);
+    assert!(!shown.contains("FAKE"), "{shown}");
+    for host in hosts {
+        assert!(
+            shown.contains(&format!("{host}.example")),
+            "{host}: {shown}"
+        );
+    }
+    // What is shown is still a configuration, and says why it differs.
+    assert!(shown.contains("# hidden values"), "{shown}");
+    std::fs::write(&file, stdout(&out)).unwrap();
+    let mut cmd = sb.cmd_opts(false);
+    cmd.arg("--config").arg(&file);
+    let again = run(cmd, vec!["config", "validate"]).await;
+    assert_eq!(again.status.code(), Some(0), "{}", printed(&again));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_url_given_as_a_database_is_not_repeated_with_its_secrets() {
+    let server = MockServer::start().await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    for args in [
+        vec!["db", "pull", "http://u:FAKE@db.example/db.tar.zst?sig=FAKE"],
+        vec![
+            "db",
+            "verify",
+            "https://u:FAKE@db.example/db.tar.zst?sig=FAKE",
+        ],
+        vec![
+            "db",
+            "info",
+            "https://u:FAKE@db.example/db.tar.zst?sig=FAKE",
+        ],
+    ] {
+        let out = run(sb.cmd(), args.clone()).await;
+        let text = printed(&out);
+        assert_eq!(out.status.code(), Some(64), "{args:?}: {text}");
+        assert!(!text.contains("FAKE"), "{args:?}: {text}");
+        assert!(text.contains("db.example"), "{args:?}: {text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configuration_error_does_not_reach_an_mcp_client_with_secrets() {
+    let server = MockServer::start().await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let file = sb.path().join("secrets.toml");
+    std::fs::write(
+        &file,
+        "[sources.kev]\nurl = \"http://u:FAKE@mirror.example/kev.json\"\n",
+    )
+    .unwrap();
+    let mut cmd = sb.cmd_opts(false);
+    cmd.arg("--config").arg(&file).arg("mcp").write_stdin(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"needs_restart\"}}\n",
+    );
+    let out = run(cmd, Vec::new()).await;
+    let text = printed(&out);
+    assert!(!text.contains("FAKE"), "{text}");
+    assert!(text.contains("mirror.example"), "{text}");
+}
+
+/// Credentials in a source URL are sent to that source and written nowhere:
+/// the offline database is a file that is handed to other machines.
+#[tokio::test(flavor = "multi_thread")]
+async fn url_secrets_stay_out_of_the_cache_and_the_offline_database() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/arch.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(ARCH_JSON))
+        .mount(&server)
+        .await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let secret = server.uri().replace("http://", "http://FAKEUSER:FAKEPASS@");
+    let file = sb.path().join("secrets.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "[network]\nallow_insecure_http = true\n\
+             [sources.distro]\nurl = \"{secret}/arch.json?token=FAKETOKEN\"\n\
+             [sources.kev]\nurl = \"{secret}/kev.json\"\n\
+             [sources.epss]\nurl = \"{secret}/epss\"\n"
+        ),
+    )
+    .unwrap();
+    let data = sb.path().join("data");
+    let amivuln = |extra: &[&str]| {
+        let mut cmd = sb.cmd_opts(false);
+        cmd.env("XDG_DATA_HOME", &data)
+            .current_dir(sb.path())
+            .arg("--config")
+            .arg(&file)
+            .args(extra);
+        cmd
+    };
+    let scan = ["djvulibre@3.5.28-6", "--distro", "arch", "-f", "json"];
+    let first = run(amivuln(&scan), Vec::new()).await;
+    assert_eq!(first.status.code(), Some(0), "{}", printed(&first));
+    assert_eq!(json(&first)["complete"], true);
+    assert!(!printed(&first).contains("FAKE"), "{}", printed(&first));
+    let cache = sb.path().join("cache/amivuln/cache.sqlite");
+    assert!(!file_holds(&cache, "FAKE"));
+
+    // An entry as an earlier version wrote it, secret and all.
+    amivuln_cache::Cache::open(&cache)
+        .unwrap()
+        .put(
+            "http://u:FAKEOLD@old.example/kev.json",
+            b"{}",
+            None,
+            None,
+            0,
+        )
+        .unwrap();
+    let built = run(
+        amivuln(&["db", "build", "--archive", "offline.tar.zst"]),
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(built.status.code(), Some(0), "{}", printed(&built));
+    let pulled = run(amivuln(&["db", "pull", "offline.tar.zst"]), Vec::new()).await;
+    assert_eq!(pulled.status.code(), Some(0), "{}", printed(&pulled));
+    let installed = data.join("amivuln/offline/db.sqlite");
+    assert!(!file_holds(&installed, "FAKE"));
+
+    // The database alone still answers for the same configuration.
+    std::fs::remove_file(&cache).unwrap();
+    let mut offline = scan.to_vec();
+    offline.push("--offline");
+    let again = run(amivuln(&offline), Vec::new()).await;
+    let report = json(&again);
+    assert_eq!(report["complete"], true, "{}", printed(&again));
+    assert_eq!(report["targets"], json(&first)["targets"]);
+}
+
+/// Without a secret a cache key is the URL, as it was before, so a database
+/// built by an earlier version still answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cache_keys_of_plain_urls_do_not_change() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/arch.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(ARCH_JSON))
+        .mount(&server)
+        .await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/arch.json");
+    let out = run(sb.cmd(), vec!["djvulibre@3.5.28-6", "--distro", "arch"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    let keys = std::cell::RefCell::new(Vec::new());
+    amivuln_cache::Cache::open(&sb.path().join("cache/amivuln/cache.sqlite"))
+        .unwrap()
+        .forget(|k| {
+            keys.borrow_mut().push(k.to_owned());
+            false
+        })
+        .unwrap();
+    let keys = keys.into_inner();
+    for want in ["/arch.json", "/kev.json", "/epss?cve=CVE-"] {
+        let want = format!("{}{want}", server.uri());
+        assert!(
+            keys.iter().any(|k| k.starts_with(&want)),
+            "{want}: {keys:?}"
+        );
+    }
+}
+
+/// An Ubuntu package matched by a security notice alone, which states no
+/// priority. `record` is how the CVE's own record is answered.
+async fn noticed_ubuntu(record: ResponseTemplate) -> (MockServer, tempfile::TempDir) {
+    noticed_ubuntu_rated(serde_json::json!([]), record).await
+}
+
+/// The same, with `severity` as the notice states it.
+async fn noticed_ubuntu_rated(
+    severity: serde_json::Value,
+    record: ResponseTemplate,
+) -> (MockServer, tempfile::TempDir) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/querybatch"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"results": [{"vulns": [{"id": "USN-9999-1"}]}]})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/vulns/USN-9999-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "USN-9999-1",
+            "upstream": ["CVE-2026-0001"],
+            "severity": severity,
+            "affected": [{
+                "package": {"name": "openssl", "ecosystem": "Ubuntu:98.10"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0-1"}]}]
+            }]
+        })))
+        .mount(&server)
+        .await;
+    // As recorded for `UBUNTU-CVE-2026-107708`: the priority, and no entry for
+    // the release asked about.
+    Mock::given(method("GET"))
+        .and(path("/v1/vulns/UBUNTU-CVE-2026-0001"))
+        .respond_with(record)
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("cfg.toml"),
+        format!(
+            "[network]\nallow_insecure_http = true\nretries = 0\n[sources.distro]\nurl = \"{}\"\n\
+             [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    (server, home)
+}
+
+fn cve_record(extra: &serde_json::Value) -> ResponseTemplate {
+    let mut doc = serde_json::json!({
+        "id": "UBUNTU-CVE-2026-0001",
+        "upstream": ["CVE-2026-0001"],
+        "severity": [{"type": "Ubuntu", "score": "medium"}],
+        "affected": [{
+            "package": {"name": "openssl", "ecosystem": "Ubuntu:99.04"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0.5-1"}]}]
+        }]
+    });
+    doc.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    ResponseTemplate::new(200).set_body_json(doc)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_alone_takes_the_priority_of_the_ubuntu_cve_record() {
+    let (server, home) = noticed_ubuntu(cve_record(&serde_json::json!({}))).await;
+    // Twice: the second run answers from the cache and must rate the same.
+    for run in 1..=2 {
+        let (code, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+        assert_eq!(code, Some(0), "run {run}: {v}");
+        assert_eq!(v["complete"], true, "run {run}: {v}");
+        let finding = &v["targets"][0]["findings"][0];
+        assert_eq!(finding["severity"], "medium", "run {run}: {v}");
+        // The record rates the CVE and judges nothing: the fix is the notice's.
+        assert_eq!(
+            finding["distro_status"]["fixed_in"], "2.0-1",
+            "run {run}: {v}"
+        );
+    }
+    let asked = server.received_requests().await.unwrap();
+    let records = asked
+        .iter()
+        .filter(|r| r.url.path() == "/v1/vulns/UBUNTU-CVE-2026-0001")
+        .count();
+    assert_eq!(records, 1);
+}
+
+/// A CVSS 4 vector is the last resort: the record is still read, and Ubuntu's
+/// priority wins over it. Without a priority the vector rates the finding, and
+/// a record that cannot be read is still incomplete.
+#[tokio::test(flavor = "multi_thread")]
+async fn ubuntu_priority_wins_over_a_cvss_4_vector() {
+    let vector = serde_json::json!([{"type": "CVSS_V4",
+        "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}]);
+    for (record, code, severity) in [
+        (cve_record(&serde_json::json!({})), 0, "medium"),
+        (ResponseTemplate::new(404), 0, "critical"),
+        (ResponseTemplate::new(500), 2, "critical"),
+    ] {
+        let (_server, home) = noticed_ubuntu_rated(vector.clone(), record).await;
+        let (got, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+        assert_eq!(got, Some(code), "{v}");
+        assert_eq!(v["targets"][0]["findings"][0]["severity"], severity, "{v}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cve_without_an_ubuntu_record_or_priority_stays_unknown() {
+    for record in [
+        ResponseTemplate::new(404),
+        cve_record(&serde_json::json!({"withdrawn": "2026-01-01T00:00:00Z"})),
+        cve_record(&serde_json::json!({"severity": []})),
+        cve_record(&serde_json::json!({"id": "UBUNTU-CVE-2026-0002"})),
+    ] {
+        let (_server, home) = noticed_ubuntu(record).await;
+        let (code, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+        assert_eq!(code, Some(0), "{v}");
+        assert_eq!(v["complete"], true, "{v}");
+        assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+    }
+}
+
+/// Offline, a record OSV has none of is an answer too: complete, still
+/// unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_absent_ubuntu_record_is_remembered_offline() {
+    let (_server, home) = noticed_ubuntu(ResponseTemplate::new(404)).await;
+    let (code, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+    let mut cmd = Command::cargo_bin("amivuln").unwrap();
+    cmd.env_clear()
+        .env("HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env("PATH", "/nonexistent")
+        .arg("--config")
+        .arg(home.path().join("cfg.toml"))
+        .arg("--offline")
+        .args(["--distro", "ubuntu:98.10", "openssl@1.0-1", "-f", "json"]);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ubuntu_cve_record_that_cannot_be_read_is_never_complete() {
+    for record in [
+        ResponseTemplate::new(500),
+        ResponseTemplate::new(200).set_body_string("not json"),
+    ] {
+        let (_server, home) = noticed_ubuntu(record).await;
+        let (code, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+        assert_eq!(code, Some(2), "{v}");
+        assert_eq!(v["complete"], false, "{v}");
+        // What was read is still reported.
+        assert_eq!(v["targets"][0]["findings"][0]["severity"], "unknown", "{v}");
+    }
+}
+
+/// Runs the binary in `sb` with arguments that name files of the sandbox.
+async fn run_paths(mut cmd: Command, args: Vec<String>) -> std::process::Output {
+    cmd.args(args);
+    tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap()
+}
+
+fn owned(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| (*a).to_owned()).collect()
+}
+
+/// An empty list, and an SBOM with a package of the fixtures beside a component
+/// that cannot be checked.
+fn unread_inputs(sb: &Sandbox, version: &str) -> (String, String) {
+    let empty = sb.path().join("empty.txt");
+    std::fs::write(&empty, "# nothing here\n").unwrap();
+    let sbom = sb.path().join("partial.cdx.json");
+    std::fs::write(
+        &sbom,
+        format!(
+            r#"{{"bomFormat":"CycloneDX","components":[
+            {{"purl":"pkg:rpm/fedora/python3-multipart@{version}"}},
+            {{"purl":"pkg:npm/left-pad@1.3.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    (empty.display().to_string(), sbom.display().to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cve_and_pending_never_read_an_unchecked_input_as_clean() {
+    let server = MockServer::start().await;
+    mount_fedora(&server).await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let (empty, _) = unread_inputs(&sb, "1.3.0-1.fc43");
+    for command in [vec!["cve", "CVE-2026-28356"], vec!["pending"]] {
+        let mut args = owned(&command);
+        args.extend(owned(&["--distro", "fedora:99", "--packages-from", &empty]));
+        let text = run_paths(sb.cmd(), args.clone()).await;
+        let shown = stdout(&text);
+        assert_eq!(text.status.code(), Some(3), "{command:?}: {shown}");
+        assert!(shown.contains("unresolved --packages-from"), "{shown}");
+        assert!(
+            shown.contains("result: INCOMPLETE (an input could not be checked)"),
+            "{shown}"
+        );
+        args.extend(owned(&["-f", "json"]));
+        let out = run_paths(sb.cmd(), args).await;
+        assert_eq!(out.status.code(), Some(3), "{command:?}");
+        let v = json(&out);
+        assert_eq!(v["complete"], false, "{v}");
+        assert_eq!(v["unresolved"][0]["input"], "--packages-from", "{v}");
+    }
+}
+
+/// A CVE no checked package is affected by says nothing about the components
+/// that were not checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cve_is_never_not_affected_while_an_input_is_unchecked() {
+    let server = MockServer::start().await;
+    mount_fedora(&server).await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    // The version that fixes CVE-2026-28356.
+    let (_, fixed) = unread_inputs(&sb, "1.3.1-1.fc43");
+    let args = |sbom: &str, extra: &[&str]| {
+        let mut a = owned(&["cve", "CVE-2026-28356", "--distro", "fedora:99", "--sbom"]);
+        a.push(sbom.to_owned());
+        a.extend(owned(extra));
+        a
+    };
+    let out = run_paths(sb.cmd(), args(&fixed, &["-f", "json"])).await;
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+    assert_eq!(v["answers"][0]["state"], "unknown", "{v}");
+    assert_eq!(v["unresolved"][0]["input"], "sbom:pkg:npm", "{v}");
+    let text = run_paths(sb.cmd(), args(&fixed, &[])).await;
+    assert!(
+        stdout(&text).contains("CVE-2026-28356: not every input could be checked"),
+        "{}",
+        stdout(&text)
+    );
+
+    // What was found stays found: affected, with the unchecked input named.
+    let (_, open) = unread_inputs(&sb, "1.3.0-1.fc43");
+    let out = run_paths(sb.cmd(), args(&open, &["-f", "json"])).await;
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["answers"][0]["state"], "affected", "{v}");
+    let mut pending = owned(&["pending", "--distro", "fedora:99", "-f", "json", "--sbom"]);
+    pending.push(open);
+    let out = run_paths(sb.cmd(), pending).await;
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["summary"]["updates"], 1, "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_with_an_unresolved_target_is_not_complete() {
+    let server = MockServer::start().await;
+    mount_fedora(&server).await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let args = |format: &str| {
+        owned(&[
+            "python3-multipart@0:1.3.0-1.fc43",
+            "a b@1",
+            "--distro",
+            "fedora:99",
+            "--color",
+            "never",
+            "-f",
+            format,
+        ])
+    };
+    let out = run_paths(sb.cmd(), args("json")).await;
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+    for (format, needle) in [
+        (
+            "summary",
+            "result: INCOMPLETE (an input could not be checked)",
+        ),
+        ("prometheus", "amivuln_run_complete 0"),
+        ("markdown", "an input could not be checked"),
+    ] {
+        let out = run_paths(sb.cmd(), args(format)).await;
+        assert!(stdout(&out).contains(needle), "{format}: {}", stdout(&out));
+    }
+    // The MCP server hands the same report to the agent.
+    let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_target","arguments":{"targets":["a b@1"],"distro":"fedora:99"}}}"#;
+    let mut cmd = sb.cmd();
+    cmd.arg("mcp").write_stdin(call);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_str(stdout(&out).trim()).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(report["complete"], false, "{report}");
+}
+
+/// An input a command does not read is refused: answering about the host when
+/// something else was asked would read as an answer about it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_a_command_does_not_read_is_a_usage_error() {
+    let sb = Sandbox::new("http://127.0.0.1:9", "/updates");
+    let cve = ["cve", "CVE-2026-28356"];
+    let mut cases: Vec<(Vec<&str>, &str)> = vec![
+        (vec!["pending", "--package", "x"], "--package"),
+        (
+            vec!["pending", "--purl", "pkg:rpm/fedora/x@1-1.fc43"],
+            "--purl",
+        ),
+        ([&cve[..], &["--file", "/bin/true"]].concat(), "--file"),
+        ([&cve[..], &["--pid", "1"]].concat(), "--pid"),
+    ];
+    for command in ["restart", "mcp"] {
+        for input in [
+            ["--package", "x"],
+            ["--container", "x"],
+            ["--sbom", "x"],
+            ["--packages-from", "x"],
+        ] {
+            cases.push(([&[command][..], &input[..]].concat(), input[0]));
+        }
+        cases.push((vec![command, "--kernel"], "--kernel"));
+        cases.push((vec![command, "--flatpak"], "--flatpak"));
+    }
+    cases.push((vec!["mcp", "--distro", "arch"], "--distro"));
+    for (args, option) in cases {
+        let out = run_paths(sb.cmd(), owned(&args)).await;
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(64), "{args:?}: {err}");
+        assert!(
+            err.contains("does not read") && err.contains(option),
+            "{args:?}: {err}"
+        );
+    }
+}
+
+/// Regression: the `distro=` qualifier was ignored, so a package of another
+/// release was judged as the one `--distro` names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purl_of_another_release_is_never_judged_as_this_one() {
+    let server = MockServer::start().await;
+    mount_fedora(&server).await;
+    mount_enrichment(&server).await;
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    let purl =
+        |distro: &str| format!("pkg:rpm/fedora/python3-multipart@1.3.0-1.fc43?distro={distro}");
+    let list = sb.path().join("list.txt");
+    let sbom = sb.path().join("bom.cdx.json");
+    let write = |distro: &str| {
+        std::fs::write(&list, format!("{}\n", purl(distro))).unwrap();
+        std::fs::write(
+            &sbom,
+            format!(
+                r#"{{"bomFormat":"CycloneDX","components":[{{"purl":"{}"}}]}}"#,
+                purl(distro)
+            ),
+        )
+        .unwrap();
+    };
+    let ask = |input: &[&str]| {
+        let mut cmd = sb.cmd();
+        cmd.args(input)
+            .args(["--distro", "fedora:99", "-f", "json"]);
+        async move {
+            tokio::task::spawn_blocking(move || cmd.output().unwrap())
+                .await
+                .unwrap()
+        }
+    };
+    let (list_arg, sbom_arg) = (list.display().to_string(), sbom.display().to_string());
+    let files = [["--packages-from", &list_arg], ["--sbom", &sbom_arg]];
+    let needle = "the purl says distro=fedora-42";
+
+    write("fedora-42");
+    for input in files {
+        let out = ask(&input).await;
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(64), "{input:?}: {}", stdout(&out));
+        assert!(err.contains(needle), "{input:?}: {err}");
+    }
+    let other = purl("fedora-42");
+    let out = ask(&["--purl", &other]).await;
+    let v = json(&out);
+    assert_eq!(out.status.code(), Some(3), "{v}");
+    assert_eq!(v["targets"], serde_json::json!([]), "{v}");
+    assert!(
+        v["unresolved"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains(needle),
+        "{v}"
+    );
+
+    // The release agrees: judged as before.
+    write("fedora-99");
+    let same = purl("fedora-99");
+    for input in [files[0], files[1], ["--purl", &same]] {
+        let out = ask(&input).await;
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(0), "{input:?}: {v}");
+        assert_eq!(v["unresolved"], serde_json::json!([]), "{v}");
+    }
+
+    // No release to compare with: judged, and said.
+    write("fedora-rawhide");
+    let rolling = purl("fedora-rawhide");
+    for input in [files[0], files[1], ["--purl", &rolling]] {
+        let out = ask(&input).await;
+        let v = json(&out);
+        assert_eq!(out.status.code(), Some(3), "{input:?}: {v}");
+        assert_eq!(v["targets"][0]["summary"]["high"], 1, "{v}");
+        assert_eq!(v["unresolved"][0]["input"], "distro=fedora-rawhide", "{v}");
+    }
+}
+
+/// What a hostile value carries to a terminal: an OSC and a CSI sequence (the
+/// latter as one C1 character), and a carriage return to rewrite the line.
+const HOSTILE: &str = "\u{1b}]0;owned\u{7}\u{9b}2J\rfake";
+
+/// Fails when either stream holds a character a terminal would act on.
+fn assert_printable(what: &str, out: &std::process::Output) {
+    for stream in [&out.stdout, &out.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        assert!(
+            !text.chars().any(|c| c.is_control() && c != '\n'),
+            "{what}: {text:?}"
+        );
+    }
+}
+
+/// The same text as a JSON and as a TOML string writes it.
+const HOSTILE_ESCAPED: &str = "\\u001b]0;owned\\u0007\\u009b2J\\rfake";
+
+/// A directory of hostile files, and the runs made against them.
+struct Hostile {
+    dir: tempfile::TempDir,
+    offline: String,
+}
+
+impl Hostile {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hostile = Self {
+            dir,
+            offline: String::new(),
+        };
+        hostile.offline = hostile.write("offline.toml", "[general]\noffline = true\n");
+        hostile
+    }
+
+    fn write(&self, name: &str, text: &str) -> String {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    }
+
+    /// A file that does not exist, with a hostile name.
+    fn missing(&self) -> String {
+        format!("{}/no{HOSTILE}such", self.dir.path().display())
+    }
+
+    /// Runs the binary and checks that what it said is safe to print.
+    fn run(&self, args: &[&str]) {
+        let out = Command::cargo_bin("amivuln")
+            .unwrap()
+            .env_clear()
+            .env("HOME", self.dir.path())
+            .env(
+                "XDG_CACHE_HOME",
+                self.dir.path().join(format!("cache{HOSTILE}")),
+            )
+            .env("XDG_DATA_HOME", self.dir.path().join("data"))
+            .env("PATH", "/nonexistent")
+            .current_dir(self.dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_printable(&format!("{args:?}"), &out);
+        assert!(
+            !out.stdout.is_empty() || !out.stderr.is_empty(),
+            "{args:?} said nothing, so nothing was tried"
+        );
+    }
+
+    /// A scan for Fedora 43 that stays offline, with `args`. The release is
+    /// newer than every date the table has, so the result never depends on
+    /// the day the suite runs.
+    fn scan(&self, args: &[&str]) {
+        let mut full = vec!["--distro", "fedora:99", "--offline", "--color", "never"];
+        if !args.contains(&"--config") {
+            full.extend(["--config", &self.offline]);
+        }
+        full.extend(args);
+        self.run(&full);
+    }
+}
+
+/// Regression: errors quoted a purl as it came. The name, the namespace, the
+/// version and the type of a purl, in an SBOM and in a package list.
+#[test]
+fn no_control_character_of_an_sbom_or_a_list_reaches_the_terminal() {
+    let hostile = Hostile::new();
+    let (h, escaped) = (HOSTILE, HOSTILE_ESCAPED);
+    for (i, purl) in [
+        format!("pkg:rpm/fedora/x{escaped}@1"),
+        format!("pkg:rpm/{escaped}/x@1"),
+        format!("pkg:rpm/fedora/x@1{escaped}"),
+        format!("pkg:rpm/fedora/{escaped}"),
+        format!("pkg:{escaped}/x@1"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let sbom = format!(r#"{{"bomFormat":"CycloneDX","components":[{{"purl":"{purl}"}}]}}"#);
+        let file = hostile.write(&format!("{i}.json"), &sbom);
+        for format in ["summary", "detail", "markdown", "csv"] {
+            hostile.scan(&["--sbom", &file, "-f", format]);
+        }
+    }
+    for (i, line) in [
+        format!("pkg:rpm/{h}/x@1"),
+        format!("pkg:rpm/fedora/x{h}@1"),
+        format!("no-version{h}here"),
+        format!("x{h}@1"),
+        format!("x@1{h}2"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let file = hostile.write(&format!("{i}.txt"), &format!("{line}\n"));
+        hostile.scan(&["--packages-from", &file]);
+    }
+}
+
+#[test]
+fn no_control_character_of_an_argument_reaches_the_terminal() {
+    let hostile = Hostile::new();
+    let (h, missing) = (HOSTILE, hostile.missing());
+    let purl = format!("pkg:rpm/{h}/x@1");
+    let name = format!("x{h}@1");
+    hostile.scan(&["--purl", &purl]);
+    hostile.scan(&[&name]);
+    hostile.scan(&[&missing]);
+    hostile.scan(&["--package", &name, "-f", "markdown"]);
+    hostile.scan(&["--container", h]);
+    hostile.scan(&["x@1", "--format", h]);
+    hostile.scan(&["x@1", "--fail-on", h]);
+    hostile.scan(&["x@1", &format!("--bogus{h}")]);
+    hostile.scan(&["x@1", "--fail-on-epss", h]);
+    hostile.scan(&["x@1", "--output", &format!("{missing}/out")]);
+    for option in [
+        "--sbom",
+        "--packages-from",
+        "--vex",
+        "--baseline",
+        "--config",
+    ] {
+        hostile.scan(&["x@1", option, &missing]);
+    }
+}
+
+/// VEX, baseline, configuration and ignore files: their errors quote them.
+#[test]
+fn no_control_character_of_a_file_read_by_the_run_reaches_the_terminal() {
+    let hostile = Hostile::new();
+    let (h, escaped) = (HOSTILE, HOSTILE_ESCAPED);
+    let vex = hostile.write("vex.json", &format!(r#"{{"statements":"{escaped}"}}"#));
+    hostile.scan(&["x@1", "--vex", &vex]);
+    let baseline = hostile.write("base.json", &format!(r#"{{"schema_version":"{escaped}"}}"#));
+    hostile.scan(&["x@1", "--baseline", &baseline]);
+    for (i, config) in [
+        format!("[general]\noffline = {h}\n"),
+        format!("[general]\ncache_ttl = \"{escaped}\"\n"),
+        format!("\"{escaped}\" = 1\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let config = hostile.write(&format!("config{i}.toml"), config);
+        hostile.scan(&["x@1", "--config", &config]);
+    }
+    let entry = |expires: &str| {
+        format!(
+            "[[ignore]]\nid = \"{escaped}\"\nreason = \"r\"\nowner = \"o\"\nexpires = \"{expires}\"\n"
+        )
+    };
+    for (i, ignore) in [
+        entry("2001-01-01"),
+        entry("soon"),
+        format!("ignore = \"{escaped}\"\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let ignore = hostile.write(&format!("ignore{i}.toml"), ignore);
+        let config = hostile.write(
+            &format!("with-ignore{i}.toml"),
+            &format!("ignore_file = \"{ignore}\"\n"),
+        );
+        hostile.scan(&["x@1", "--config", &config]);
+    }
+}
+
+/// The commands about local files. A manifest of the offline database is data
+/// from whoever built the archive.
+#[test]
+fn no_control_character_of_the_database_or_a_path_reaches_the_terminal() {
+    let hostile = Hostile::new();
+    let missing = hostile.missing();
+    let cache = hostile.dir.path().join("db.sqlite");
+    amivuln_cache::Cache::open(&cache).unwrap();
+    let archive = hostile.dir.path().join("db.tar.zst");
+    amivuln_cache::offline::pack(&cache, &archive, HOSTILE, 0).unwrap();
+    let archive = archive.display().to_string();
+    for action in ["info", "verify"] {
+        hostile.run(&["db", action, &archive]);
+        hostile.run(&["db", action, &missing]);
+    }
+    hostile.run(&["db", "pull", &missing]);
+    hostile.run(&["config", "init", "--path", &format!("{missing}.toml")]);
+    hostile.run(&["config", "show", "--config", &hostile.offline]);
+    hostile.run(&["config", "validate", "--config", &missing]);
+    hostile.run(&["cache", "info"]);
+    hostile.run(&["cache", "clear"]);
+}
+
+/// What a message quotes cannot start a line that passes for one of the
+/// program's own.
+#[test]
+fn quoted_input_cannot_forge_a_line_of_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let sbom = dir.path().join("bom.json");
+    std::fs::write(
+        &sbom,
+        r#"{"bomFormat":"CycloneDX","components":[{"purl":"pkg:rpm/a\nresult: complete\n/x@1"}]}"#,
+    )
+    .unwrap();
+    let out = Command::cargo_bin("amivuln")
+        .unwrap()
+        .env_clear()
+        .env("HOME", dir.path())
+        .args(["--distro", "fedora:99", "--offline", "--sbom"])
+        .arg(&sbom)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.lines().skip(1).all(|line| line.starts_with("  ")),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_mcp_server_echoes_no_control_character() {
+    let dir = tempfile::tempdir().unwrap();
+    let escaped = "\\u001b]0;owned\\u0007\\u009b2J\\rfake";
+    let call = |name: &str, arguments: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#
+        )
+    };
+    let input = [
+        call(escaped, "{}"),
+        call("check_cve", &format!(r#"{{"{escaped}":1}}"#)),
+        call("check_target", &format!(r#"{{"targets":["{escaped}"]}}"#)),
+        call(
+            "check_target",
+            &format!(r#"{{"targets":["x"],"distro":"{escaped}"}}"#),
+        ),
+        format!(r#"{{"jsonrpc":"2.0","id":"{escaped}","method":"{escaped}"}}"#),
+    ]
+    .join("\n");
+    let out = Command::cargo_bin("amivuln")
+        .unwrap()
+        .env_clear()
+        .env("HOME", dir.path())
+        .arg("mcp")
+        .write_stdin(input)
+        .output()
+        .unwrap();
+    let replies = stdout(&out);
+    assert_eq!(replies.lines().count(), 5, "{replies}");
+    // The replies are JSON, which escapes the C0 characters and echoes the
+    // request id with its value: what is checked is that none is written raw.
+    assert!(
+        !replies.chars().any(|c| c < ' ' && c != '\n'),
+        "{replies:?}"
+    );
 }

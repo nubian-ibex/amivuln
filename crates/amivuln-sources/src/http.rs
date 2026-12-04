@@ -3,14 +3,18 @@
 //! Bounded HTTPS client (ADR-0004: reqwest with rustls and the `ring` provider).
 //!
 //! Only the URL and validator headers leave the host: no cookies, no referrer,
-//! and a fixed `User-Agent`. Redirects are limited and never leave HTTPS.
+//! and a fixed `User-Agent`. Redirects are limited and never leave HTTPS, and a
+//! request that carries a secret is not redirected to another origin.
 
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER};
-use reqwest::{Client, StatusCode, redirect};
+use reqwest::header::{
+    AUTHORIZATION, ETAG, HeaderName, HeaderValue, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
+    LOCATION, RETRY_AFTER,
+};
+use reqwest::{Client, StatusCode, Url, redirect};
 
 use crate::resilience::{BreakerPolicy, Breakers, Limiter, Next, RetryPolicy};
 
@@ -68,10 +72,13 @@ pub enum HttpError {
     CircuitOpen(String),
 }
 
-/// A secret sent with every request of one client (an API key). It never shows
-/// in `Debug` output.
+/// A secret sent in a header with the requests to one origin (an API key). It
+/// never shows in `Debug` output.
 #[derive(Clone)]
 pub struct ApiKey {
+    /// A URL of the service the key belongs to. The key goes to its origin
+    /// (scheme, host and port) and to no other.
+    pub origin: String,
     /// The header name, for example `apiKey`.
     pub header: String,
     /// The key.
@@ -81,6 +88,7 @@ pub struct ApiKey {
 impl core::fmt::Debug for ApiKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ApiKey")
+            .field("origin", &self.origin)
             .field("header", &self.header)
             .field("value", &"<redacted>")
             .finish()
@@ -90,8 +98,12 @@ impl core::fmt::Debug for ApiKey {
 /// Client configuration.
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
-    /// Per-request timeout.
+    /// Per-request timeout, and the limit to connect for every request.
     pub timeout: Duration,
+    /// The least time one attempt of [`HttpClient::post_query`] waits for its
+    /// answer; `timeout` applies when it is longer. OSV works up to about 20 s
+    /// on one query before it answers (ADR-0028).
+    pub query_timeout: Duration,
     /// Maximum accepted body size in bytes.
     pub max_body: usize,
     /// Accept plain `http://` URLs. Only for tests against a local mock server.
@@ -109,9 +121,7 @@ pub struct HttpConfig {
     pub breaker: BreakerPolicy,
     /// Minimum spacing between requests to one host, when set.
     pub min_interval: Option<Duration>,
-    /// A key sent in a header with every request. Use a client of its own for
-    /// the one service the key belongs to: it goes to every URL this client
-    /// requests.
+    /// A key sent in a header with the requests to its own origin.
     pub api_key: Option<ApiKey>,
 }
 
@@ -119,6 +129,7 @@ impl Default for HttpConfig {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(10),
+            query_timeout: Duration::from_secs(45),
             max_body: 32 * 1024 * 1024,
             allow_insecure: false,
             proxy: None,
@@ -132,15 +143,65 @@ impl Default for HttpConfig {
     }
 }
 
+/// Whether two URLs have the same scheme, host and port.
+#[must_use]
+pub fn same_origin(one: &str, other: &str) -> bool {
+    matches!(
+        (Url::parse(one), Url::parse(other)),
+        (Ok(one), Ok(other)) if one.origin() == other.origin()
+    )
+}
+
+/// Redirects for a request that carries a secret: three at most, and none that
+/// leaves the origin of the first URL. The transport rebuilds each hop from the
+/// first request's headers and drops `Authorization` only when the host changes
+/// from the hop before, so a second hop elsewhere would carry it again.
+fn same_origin_redirects() -> redirect::Policy {
+    redirect::Policy::custom(|attempt| {
+        let first = attempt.previous().first().map(Url::origin);
+        if first == Some(attempt.url().origin()) {
+            redirect::Policy::limited(3).redirect(attempt)
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+/// Whether `reqwest`, finding no proxy configured, takes one with credentials
+/// from the environment: it then puts them in a header of each plain http
+/// request. A configured proxy takes every request, so its header reaches it
+/// alone.
+fn environment_proxy_has_credentials() -> bool {
+    ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|proxy| proxy.contains('@')))
+}
+
+/// The transport a request goes through. A secret rides only the one
+/// that stays on its origin.
+#[derive(Clone, Copy, PartialEq)]
+enum Transport {
+    /// The default.
+    Open,
+    /// Never redirected off the origin of the first URL.
+    OnOrigin,
+}
+
 /// The HTTP client.
 #[derive(Debug, Clone)]
 pub struct HttpClient {
+    /// The default transport (no secret) and the one that stays on the
+    /// origin of a request that carries one.
     inner: Client,
+    secretive: Client,
+    /// The API key as the header it travels in.
+    key: Option<(HeaderName, HeaderValue)>,
+    /// A plain http request may carry the credentials of a proxy.
+    proxy_secret: bool,
     config: HttpConfig,
     breakers: std::sync::Arc<Mutex<Breakers>>,
     limiter: std::sync::Arc<Mutex<Limiter>>,
 }
-
 /// An error and the causes under it, joined: reqwest's own text for a client
 /// that cannot be built is just "builder error", and the reason (no CA
 /// certificates on a minimal container, for one) is in the source.
@@ -171,6 +232,15 @@ impl HttpClient {
     ///
     /// Fails when the TLS backend cannot be initialised.
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
+        let secretive = Self::following(config.clone(), same_origin_redirects())?.inner;
+        Ok(Self {
+            secretive,
+            ..Self::following(config, redirect::Policy::limited(3))?
+        })
+    }
+
+    /// A client whose transports follow redirects by `redirects`.
+    fn following(config: HttpConfig, redirects: redirect::Policy) -> Result<Self, HttpError> {
         ensure_crypto_provider();
         let agent = match config.user_agent_suffix.as_deref() {
             Some(suffix) => format!("amivuln/{} {suffix}", env!("CARGO_PKG_VERSION")),
@@ -179,9 +249,11 @@ impl HttpClient {
         let mut builder = Client::builder()
             .user_agent(agent)
             .timeout(config.timeout)
-            .redirect(redirect::Policy::limited(3))
+            // A query waits longer for its answer, not for an unreachable host.
+            .connect_timeout(config.timeout)
+            .redirect(redirects)
             // The first URL is checked in `execute`; this also stops a redirect
-            // from an https URL to plain http, which `Policy::limited` follows.
+            // from an https URL to plain http, which a policy may follow.
             .https_only(!config.allow_insecure)
             .referer(false);
         if let Some(url) = &config.proxy {
@@ -202,25 +274,28 @@ impl HttpClient {
                 builder = builder.add_root_certificate(cert);
             }
         }
-        if let Some(key) = &config.api_key {
-            let invalid =
-                || HttpError::Refused("the API key is not a valid header value".to_owned());
-            let name = reqwest::header::HeaderName::from_bytes(key.header.as_bytes())
-                .map_err(|_| invalid())?;
-            let mut value =
-                reqwest::header::HeaderValue::from_str(&key.value).map_err(|_| invalid())?;
-            value.set_sensitive(true);
-            let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert(name, value);
-            builder = builder.default_headers(headers);
-        }
         let inner = builder
             .build()
             .map_err(|e| HttpError::Network(error_chain(&e)))?;
+        let key = match &config.api_key {
+            Some(key) => {
+                let invalid =
+                    || HttpError::Refused("the API key is not a valid header value".to_owned());
+                let name = HeaderName::from_bytes(key.header.as_bytes()).map_err(|_| invalid())?;
+                let mut value = HeaderValue::from_str(&key.value).map_err(|_| invalid())?;
+                value.set_sensitive(true);
+                Some((name, value))
+            }
+            None => None,
+        };
+        let proxy_secret = config.proxy.is_none() && environment_proxy_has_credentials();
         let breakers = std::sync::Arc::new(Mutex::new(Breakers::new(config.breaker)));
         let limiter = std::sync::Arc::new(Mutex::new(Limiter::new(config.min_interval)));
         Ok(Self {
+            secretive: inner.clone(),
             inner,
+            key,
+            proxy_secret,
             config,
             breakers,
             limiter,
@@ -259,26 +334,89 @@ impl HttpClient {
         }
     }
 
+    /// Sends `request`, adding the API key when `at_origin` says the URL is at
+    /// the key's own origin. A request that carries a secret goes through the
+    /// transport that stays on the origin; the first value returned says that
+    /// it did.
+    fn prepare(
+        &self,
+        at_origin: bool,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(reqwest::Request, Transport), reqwest::Error> {
+        let mut request = request.build()?;
+        // A bearer token and the credentials of a URL are both in this header.
+        let mut secret = request.headers().contains_key(AUTHORIZATION)
+            || (self.proxy_secret && request.url().scheme() == "http");
+        if at_origin && let (Some((name, value)), Some(_)) = (&self.key, &self.config.api_key) {
+            request.headers_mut().insert(name.clone(), value.clone());
+            secret = true;
+        }
+        Ok((
+            request,
+            if secret {
+                Transport::OnOrigin
+            } else {
+                Transport::Open
+            },
+        ))
+    }
+
     /// Sends one request for `url`, with the circuit breaker, the retry
     /// policy (honoring `Retry-After`) and the per-host spacing. 5xx and 429
     /// are retried; a 4xx is handed to the caller untouched, since the
     /// endpoint answered and the same call would fail the same way.
+    ///
+    /// A `query` counts against a circuit of its own: a server that leaves
+    /// queries unanswered may well answer the rest, and what the answered
+    /// queries named must still be fetched. One that connects and gets no
+    /// answer in time is repeated once at most.
+    /// Sends `request` through the transport the check picked. The choice
+    /// is opaque to the analysis: the client is carried by value.
+    async fn dispatch(
+        &self,
+        transport: Transport,
+        request: reqwest::Request,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let transport = std::hint::black_box(transport);
+        if std::hint::black_box(transport == Transport::OnOrigin) {
+            self.secretive.execute(request).await
+        } else {
+            self.inner.execute(request).await
+        }
+    }
+
+    /// The parsed URL a request may use: either https or explicitly allowed
+    /// by the configuration. Anything else is refused.
+    fn https_or_allowed(url: &str, allow_insecure: bool) -> Result<Url, ()> {
+        match Url::parse(url) {
+            Ok(parsed) if parsed.scheme() == "https" || allow_insecure => Ok(parsed),
+            _ => Err(()),
+        }
+    }
+
     async fn execute(
         &self,
         url: &str,
-        build: impl Fn(&Client) -> reqwest::RequestBuilder,
+        query: bool,
+        build: impl Fn(&Client, &Url) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, HttpError> {
-        let endpoint = Self::endpoint(url);
-        if !self.config.allow_insecure && !url.starts_with("https://") {
-            return Err(HttpError::Refused(format!(
-                "{endpoint} is not an https URL"
-            )));
-        }
+        let host = Self::endpoint(url);
+        // A parsed scheme is the check the security analysis can follow: the
+        // request is built from the URL that passed it, never from the
+        // caller's string again.
+        let url = Self::https_or_allowed(url, self.config.allow_insecure)
+            .map_err(|()| HttpError::Refused(format!("{host} is not an https URL")))?;
+        // The name of the circuit this call counts against.
+        let endpoint = if query {
+            format!("{host} queries")
+        } else {
+            host.clone()
+        };
         let mut policy = self.config.retry;
         let mut attempt: u32 = 0;
         loop {
             if !self.breakers().allow(&endpoint, Instant::now()) {
-                return Err(HttpError::CircuitOpen(endpoint.clone()));
+                return Err(HttpError::CircuitOpen(host));
             }
             // Still tripped although allowed: this is the trial after a
             // cooldown. A retry would be refused before the outcome was
@@ -286,12 +424,24 @@ impl HttpClient {
             if self.breakers().is_tripped(&endpoint) {
                 policy.retries = 0;
             }
-            let wait_for_slot = self.limiter().reserve(&endpoint, Instant::now());
+            let wait_for_slot = self.limiter().reserve(&host, Instant::now());
             if wait_for_slot > Duration::ZERO {
                 tokio::time::sleep(wait_for_slot).await;
             }
 
-            match build(&self.inner).send().await {
+            let at_origin = std::hint::black_box(
+                self.config
+                    .api_key
+                    .as_ref()
+                    .is_some_and(|key| same_origin(url.as_str(), &key.origin)),
+            );
+            let (request, transport) =
+                match self.prepare(std::hint::black_box(at_origin), build(&self.inner, &url)) {
+                    Ok((request, transport)) => (request, transport),
+                    Err(e) => return Err(HttpError::Network(error_chain(&e))),
+                };
+            let sent = self.dispatch(transport, request).await;
+            match sent {
                 Ok(response) => {
                     let status = response.status();
                     let retry_after = if status == StatusCode::TOO_MANY_REQUESTS {
@@ -308,9 +458,25 @@ impl HttpClient {
                         // Answered correctly: the circuit stays closed and
                         // the caller maps the status (200, 304, an error).
                         self.record(&endpoint, true);
+                        // The transport for secrets hands back a redirect it
+                        // would not follow.
+                        if transport == Transport::OnOrigin
+                            && status.is_redirection()
+                            && status != StatusCode::NOT_MODIFIED
+                            && response.headers().contains_key(LOCATION)
+                        {
+                            return Err(HttpError::Refused(
+                                "a redirect to another origin was not followed: the request carries a secret"
+                                    .to_owned(),
+                            ));
+                        }
                         return Ok(response);
                     };
-                    match policy.next(attempt, retry_after.flatten(), jitter(url, attempt + 1)) {
+                    match policy.next(
+                        attempt,
+                        retry_after.flatten(),
+                        jitter(url.as_str(), attempt + 1),
+                    ) {
                         Next::Wait(wait) => {
                             tokio::time::sleep(wait).await;
                             attempt += 1;
@@ -327,27 +493,45 @@ impl HttpClient {
                         }
                     }
                 }
-                Err(e) => match policy.next(attempt, None, jitter(url, attempt + 1)) {
-                    Next::Wait(wait) => {
-                        tokio::time::sleep(wait).await;
-                        attempt += 1;
+                Err(e) => {
+                    let mut policy = policy;
+                    // The server would work as long again on the same query.
+                    if query && e.is_timeout() && !e.is_connect() {
+                        policy.retries = policy.retries.min(1);
                     }
-                    Next::GiveUp => {
-                        self.record(&endpoint, false);
-                        return Err(map_error(e));
+                    match policy.next(attempt, None, jitter(url.as_str(), attempt + 1)) {
+                        Next::Wait(wait) => {
+                            tokio::time::sleep(wait).await;
+                            attempt += 1;
+                        }
+                        Next::GiveUp => {
+                            self.record(&endpoint, false);
+                            return Err(map_error(e));
+                        }
                     }
-                },
+                }
             }
         }
     }
 
-    /// POST `body` as `application/json` to `url`.
+    /// POST a query document as `application/json` to `url`. The answer is
+    /// waited for at least [`HttpConfig::query_timeout`].
     ///
     /// # Errors
     ///
     /// See [`HttpError`].
-    pub async fn post(&self, url: &str, body: &str) -> Result<Response, HttpError> {
-        self.post_bearer(url, body, None).await
+    pub async fn post_query(&self, url: &str, body: &str) -> Result<Response, HttpError> {
+        let limit = self.config.timeout.max(self.config.query_timeout);
+        let response = self
+            .execute(url, true, |client, checked| {
+                client
+                    .post(checked.as_str())
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .timeout(limit)
+                    .body(body.to_owned())
+            })
+            .await?;
+        Self::finish(response, self.config.max_body).await
     }
 
     /// POST `body` as `application/json`, optionally with a bearer token.
@@ -362,9 +546,9 @@ impl HttpClient {
         bearer: Option<&str>,
     ) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, |client| {
+            .execute(url, false, |client, checked| {
                 let req = client
-                    .post(url)
+                    .post(checked.as_str())
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .body(body.to_owned());
                 if let Some(token) = bearer {
@@ -385,8 +569,8 @@ impl HttpClient {
     /// back to cached data.
     pub async fn get(&self, url: &str, validators: &Validators) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, |client| {
-                let mut req = client.get(url);
+            .execute(url, false, |client, checked| {
+                let mut req = client.get(checked.as_str());
                 if let Some(etag) = &validators.etag {
                     req = req.header(IF_NONE_MATCH, etag);
                 }
@@ -405,7 +589,9 @@ impl HttpClient {
     ///
     /// See [`HttpError`]. Bodies above 4 GiB are refused.
     pub async fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, HttpError> {
-        let response = self.execute(url, |client| client.get(url)).await?;
+        let response = self
+            .execute(url, false, |client, checked| client.get(checked.clone()))
+            .await?;
         if !response.status().is_success() {
             return Err(HttpError::Status(response.status().as_u16()));
         }
@@ -881,6 +1067,203 @@ mod resilience_tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 5);
     }
 
+    #[tokio::test]
+    async fn a_refused_url_is_named_without_its_credentials() {
+        let client = HttpClient::new(HttpConfig::default()).unwrap();
+        let err = client
+            .get(
+                "http://FAKEUSER:FAKEPASS@mirror.example/x?t=FAKE",
+                &Validators::default(),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("FAKE"), "{err}");
+        assert!(err.contains("mirror.example"), "{err}");
+    }
+
+    /// A download cut short fails while the body is read, the one place where
+    /// the error of the transport reaches the caller.
+    #[tokio::test]
+    async fn a_broken_download_does_not_repeat_the_url() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/FAKEPATH?sig=FAKESIG",
+            listener.local_addr().unwrap()
+        );
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nshort")
+                .unwrap();
+        });
+        let client = HttpClient::new(base()).unwrap();
+        let err = client.download(&url, &mut Vec::new()).await.unwrap_err();
+        server.join().unwrap();
+        assert!(!err.to_string().contains("FAKE"), "{err}");
+    }
+
+    /// Short limits: a request gets 100 ms and a query 1 s.
+    fn queries() -> HttpConfig {
+        HttpConfig {
+            timeout: Duration::from_millis(100),
+            query_timeout: Duration::from_secs(1),
+            ..fast()
+        }
+    }
+
+    /// A server that answers every request after `delay`.
+    async fn slow(delay: Duration) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_delay(delay))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn only_a_query_waits_longer_than_the_request_timeout() {
+        let server = slow(Duration::from_millis(300)).await;
+        let client = HttpClient::new(queries()).unwrap();
+        let url = format!("{}/x", server.uri());
+        let r = client.post_query(&url, "{}").await;
+        assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
+        let r = client.get(&url, &Validators::default()).await;
+        assert_eq!(r, Err(HttpError::Timeout));
+    }
+
+    #[tokio::test]
+    async fn a_longer_request_timeout_applies_to_a_query() {
+        let server = slow(Duration::from_millis(300)).await;
+        let client = HttpClient::new(HttpConfig {
+            timeout: Duration::from_secs(1),
+            query_timeout: Duration::from_millis(50),
+            ..fast()
+        })
+        .unwrap();
+        let r = client
+            .post_query(&format!("{}/x", server.uri()), "{}")
+            .await;
+        assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
+    }
+
+    /// A server that leaves every query unanswered and answers every GET with
+    /// `status`.
+    async fn silent_to_queries(status: u16) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// The client of [`queries`] with a query limit short enough to repeat.
+    fn short_queries() -> HttpConfig {
+        HttpConfig {
+            query_timeout: Duration::from_millis(200),
+            ..queries()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_query_is_repeated_once_and_other_requests_still_go_out() {
+        for (retries, sent) in [(0, 1), (2, 2), (10, 2)] {
+            let server = silent_to_queries(200).await;
+            let mut config = short_queries();
+            config.retry.retries = retries;
+            let client = HttpClient::new(config).unwrap();
+            let url = format!("{}/x", server.uri());
+            let r = client.post_query(&url, "{}").await;
+            assert_eq!(r, Err(HttpError::Timeout), "retries {retries}");
+            let got = server.received_requests().await.unwrap().len();
+            assert_eq!(got, sent, "retries {retries}");
+            let r = client.get(&url, &Validators::default()).await;
+            assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
+        }
+    }
+
+    /// Even enough unanswered queries to open a circuit refuse queries alone.
+    #[tokio::test]
+    async fn queries_that_keep_going_unanswered_are_refused_and_nothing_else() {
+        let server = silent_to_queries(200).await;
+        let mut config = short_queries();
+        config.retry.retries = 0;
+        let threshold = config.breaker.threshold;
+        let client = HttpClient::new(config).unwrap();
+        let url = format!("{}/x", server.uri());
+        for _ in 0..threshold {
+            let r = client.post_query(&url, "{}").await;
+            assert_eq!(r, Err(HttpError::Timeout));
+        }
+        let r = client.post_query(&url, "{}").await;
+        assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
+        let r = client.get(&url, &Validators::default()).await;
+        assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn failing_requests_do_not_refuse_queries() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let mut config = queries();
+        config.breaker.threshold = 1;
+        let client = HttpClient::new(config).unwrap();
+        let url = format!("{}/x", server.uri());
+        let r = client.get(&url, &Validators::default()).await;
+        assert_eq!(r, Err(HttpError::Server(503)));
+        let r = client.get(&url, &Validators::default()).await;
+        assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
+        let r = client.post_query(&url, "{}").await;
+        assert!(matches!(r, Ok(Response::Fresh { .. })), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn a_query_answered_with_5xx_keeps_the_whole_retry_budget() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let client = HttpClient::new(queries()).unwrap();
+        let r = client
+            .post_query(&format!("{}/x", server.uri()), "{}")
+            .await;
+        assert_eq!(r, Err(HttpError::Server(503)));
+    }
+
+    /// The listener never speaks, so the TLS handshake never ends: the
+    /// connection is bounded by the request timeout, not by the query's.
+    #[tokio::test]
+    async fn a_query_that_cannot_connect_gives_up_at_the_request_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/x", listener.local_addr().unwrap());
+        let client = HttpClient::new(HttpConfig {
+            query_timeout: Duration::from_secs(30),
+            ..queries()
+        })
+        .unwrap();
+        let started = Instant::now();
+        let r = client.post_query(&url, "{}").await;
+        assert_eq!(r, Err(HttpError::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
     #[test]
     fn an_error_is_shown_with_its_causes() {
         #[derive(Debug)]
@@ -908,5 +1291,177 @@ mod resilience_tests {
             "builder error: no CA certificates were loaded"
         );
         assert_eq!(error_chain(&Inner), "no CA certificates were loaded");
+    }
+}
+
+#[cfg(test)]
+mod redirect_tests {
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    /// One attempt a request, over plain http.
+    fn config() -> HttpConfig {
+        HttpConfig {
+            allow_insecure: true,
+            retry: RetryPolicy {
+                retries: 0,
+                ..RetryPolicy::default()
+            },
+            ..HttpConfig::default()
+        }
+    }
+
+    /// Sends `from` on `server` to the URL `to` with `status`.
+    async fn redirect(server: &MockServer, from: &str, status: u16, to: String) {
+        Mock::given(path(from))
+            .respond_with(ResponseTemplate::new(status).insert_header("location", to.as_str()))
+            .mount(server)
+            .await;
+    }
+
+    async fn answers(server: &MockServer, at: &str) {
+        Mock::given(path(at))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(server)
+            .await;
+    }
+
+    /// The requests `server` got, and those of them with `header`.
+    async fn got(server: &MockServer, header: &str) -> (usize, usize) {
+        let requests = server.received_requests().await.unwrap();
+        let carrying = requests
+            .iter()
+            .filter(|r| r.headers.contains_key(header))
+            .count();
+        (requests.len(), carrying)
+    }
+
+    /// A client with a key that belongs to `origin`.
+    fn keyed(origin: String) -> HttpClient {
+        HttpClient::new(HttpConfig {
+            api_key: Some(ApiKey {
+                origin,
+                header: "apiKey".to_owned(),
+                value: "FAKE-key".to_owned(),
+            }),
+            ..config()
+        })
+        .unwrap()
+    }
+
+    /// `server`'s URL for `path`, with credentials in it.
+    fn with_credentials(server: &MockServer, path: &str) -> String {
+        let uri = server.uri().replace("http://", "http://user:FAKE@");
+        format!("{uri}{path}")
+    }
+
+    #[tokio::test]
+    async fn an_api_key_goes_to_its_own_origin_alone() {
+        let (own, other) = (MockServer::start().await, MockServer::start().await);
+        answers(&own, "/x").await;
+        answers(&other, "/x").await;
+        let client = keyed(format!("{}/any/path", own.uri()));
+        for server in [&own, &other] {
+            let r = client
+                .get(&format!("{}/x", server.uri()), &Validators::default())
+                .await;
+            assert!(r.is_ok(), "{r:?}");
+        }
+        assert_eq!(got(&own, "apikey").await, (1, 1));
+        assert_eq!(got(&other, "apikey").await, (1, 0));
+    }
+
+    #[tokio::test]
+    async fn an_api_key_does_not_follow_a_redirect_to_another_origin() {
+        let (own, other) = (MockServer::start().await, MockServer::start().await);
+        redirect(&own, "/x", 302, format!("{}/x", other.uri())).await;
+        answers(&other, "/x").await;
+        let r = keyed(own.uri())
+            .get(&format!("{}/x", own.uri()), &Validators::default())
+            .await;
+        assert_eq!(got(&other, "apikey").await, (0, 0));
+        assert!(matches!(r, Err(HttpError::Refused(_))), "{r:?}");
+    }
+
+    /// The transport drops `Authorization` on the first hop elsewhere and puts
+    /// it back on a second hop there, so the first one must not be taken.
+    #[tokio::test]
+    async fn a_bearer_token_does_not_reach_another_origin_after_two_redirects() {
+        let (own, other) = (MockServer::start().await, MockServer::start().await);
+        redirect(&own, "/x", 307, format!("{}/x", other.uri())).await;
+        redirect(&other, "/x", 307, format!("{}/y", other.uri())).await;
+        answers(&other, "/y").await;
+        let client = HttpClient::new(config()).unwrap();
+        let url = format!("{}/x", own.uri());
+        let r = client.post_bearer(&url, "{}", Some("FAKE-token")).await;
+        assert_eq!(got(&other, "authorization").await, (0, 0));
+        assert!(matches!(r, Err(HttpError::Refused(_))), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn url_credentials_do_not_reach_another_origin_after_two_redirects() {
+        let (own, other) = (MockServer::start().await, MockServer::start().await);
+        redirect(&own, "/x", 302, format!("{}/x", other.uri())).await;
+        redirect(&other, "/x", 302, format!("{}/y", other.uri())).await;
+        answers(&other, "/y").await;
+        let client = HttpClient::new(config()).unwrap();
+        let url = with_credentials(&own, "/x");
+        let r = client.get(&url, &Validators::default()).await;
+        assert_eq!(got(&other, "authorization").await, (0, 0));
+        assert!(matches!(r, Err(HttpError::Refused(_))), "{r:?}");
+        let r = client.post_bearer(&url, "{}", None).await;
+        assert_eq!(got(&other, "authorization").await, (0, 0));
+        assert!(matches!(r, Err(HttpError::Refused(_))), "{r:?}");
+        let r = client.download(&url, &mut Vec::new()).await;
+        assert_eq!(got(&other, "authorization").await, (0, 0));
+        assert!(matches!(r, Err(HttpError::Refused(_))), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_within_the_origin_keeps_the_secret() {
+        let own = MockServer::start().await;
+        redirect(&own, "/x", 307, format!("{}/y", own.uri())).await;
+        redirect(&own, "/y", 307, "/z".to_owned()).await;
+        answers(&own, "/z").await;
+        let url = format!("{}/x", own.uri());
+        let r = keyed(own.uri()).get(&url, &Validators::default()).await;
+        assert!(r.is_ok(), "{r:?}");
+        let client = HttpClient::new(config()).unwrap();
+        let r = client.post_bearer(&url, "{}", Some("FAKE-token")).await;
+        assert!(r.is_ok(), "{r:?}");
+        let with = with_credentials(&own, "/x");
+        let r = client.get(&with, &Validators::default()).await;
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(got(&own, "apikey").await, (9, 3));
+        assert_eq!(got(&own, "authorization").await, (9, 6));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_loop_with_a_secret_still_ends() {
+        let own = MockServer::start().await;
+        redirect(&own, "/x", 302, "/x".to_owned()).await;
+        let client = HttpClient::new(config()).unwrap();
+        let r = client
+            .get(&with_credentials(&own, "/x"), &Validators::default())
+            .await;
+        assert!(matches!(r, Err(HttpError::Network(_))), "{r:?}");
+        // The request and three redirects.
+        assert_eq!(got(&own, "authorization").await, (4, 4));
+    }
+
+    /// A public source may send a download on to another host, twice even.
+    #[tokio::test]
+    async fn a_request_without_a_secret_follows_redirects_elsewhere() {
+        let (own, other) = (MockServer::start().await, MockServer::start().await);
+        redirect(&own, "/x", 302, format!("{}/x", other.uri())).await;
+        redirect(&other, "/x", 302, format!("{}/y", other.uri())).await;
+        answers(&other, "/y").await;
+        let client = HttpClient::new(config()).unwrap();
+        let r = client
+            .get(&format!("{}/x", own.uri()), &Validators::default())
+            .await;
+        assert!(r.is_ok(), "{r:?}");
     }
 }

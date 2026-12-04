@@ -30,7 +30,7 @@ struct SarifLog<'a> {
 #[derive(Serialize)]
 struct SarifRun<'a> {
     tool: SarifTool<'a>,
-    results: Vec<SarifResult<'a>>,
+    results: Vec<SarifResult>,
 }
 
 #[derive(Serialize)]
@@ -48,11 +48,11 @@ struct SarifDriver<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SarifResult<'a> {
-    rule_id: &'a str,
+struct SarifResult {
+    rule_id: String,
     level: &'static str,
     message: SarifMessage,
-    properties: SarifProps<'a>,
+    properties: SarifProps,
 }
 
 #[derive(Serialize)]
@@ -62,8 +62,8 @@ struct SarifMessage {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SarifProps<'a> {
-    package: &'a str,
+struct SarifProps {
+    package: String,
     version: String,
     state: &'static str,
     severity: &'static str,
@@ -95,29 +95,33 @@ pub fn render_sarif(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
                 .iter()
                 .flat_map(|t| {
                     t.findings.iter().filter_map(move |f| match &f.verdict {
-                        Verdict::Affected { fixed_in } => Some(SarifResult {
-                            rule_id: &f.id,
-                            level: sarif_level(f.severity),
-                            message: SarifMessage {
-                                text: format!(
-                                    "{} {} is affected by {}; {}",
-                                    t.package.name,
-                                    t.package.version,
-                                    f.id,
-                                    fixed_in.as_ref().map_or_else(
-                                        || "no fix published".to_owned(),
-                                        |v| format!("fixed in {v}")
-                                    )
-                                ),
-                            },
-                            properties: SarifProps {
-                                package: &t.package.name,
-                                version: t.package.version.to_string(),
-                                state: "affected",
-                                severity: json_severity(f.severity),
-                                fixed_in: fixed_in.as_ref().map(ToString::to_string),
-                            },
-                        }),
+                        Verdict::Affected { fixed_in } => {
+                            // A reader decodes the JSON escapes and shows the
+                            // text, so the characters themselves are replaced.
+                            let id = sanitize_terminal(&f.id);
+                            let package = sanitize_terminal(&t.package.name);
+                            let version = sanitize_terminal(&t.package.version.to_string());
+                            let fixed =
+                                fixed_in.as_ref().map(|v| sanitize_terminal(&v.to_string()));
+                            let fix = fixed.as_ref().map_or_else(
+                                || "no fix published".to_owned(),
+                                |v| format!("fixed in {v}"),
+                            );
+                            Some(SarifResult {
+                                rule_id: id.clone(),
+                                level: sarif_level(f.severity),
+                                message: SarifMessage {
+                                    text: format!("{package} {version} is affected by {id}; {fix}"),
+                                },
+                                properties: SarifProps {
+                                    package,
+                                    version,
+                                    state: "affected",
+                                    severity: json_severity(f.severity),
+                                    fixed_in: fixed,
+                                },
+                            })
+                        }
                         _ => None,
                     })
                 })
@@ -196,7 +200,7 @@ pub fn render_markdown(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
     writeln!(out, "# amivuln {}", r.tool_version)?;
     writeln!(
         out,
-        "\nGenerated {} for {} {} ({}). Sources: {}.",
+        "\nGenerated {} for {} {} ({}). Result: {}.",
         r.generated_at,
         r.host.os_id,
         r.host.os_version,
@@ -216,14 +220,18 @@ pub fn render_markdown(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
             md_cell(&t.package.version.to_string()),
             ecosystem_name(t.package.ecosystem)
         )?;
+        let unknown = match sum.unknown {
+            0 => String::new(),
+            n => format!(", {n} unknown"),
+        };
         writeln!(
             out,
-            "Affected: {} ({} critical, {} high, {} medium, {} low); KEV: {}; unverified: {}.",
+            "Affected: {} ({} critical, {} high, {} medium, {} low{unknown}); KEV: {}; unverified: {}.",
             sum.affected(),
             sum.critical,
             sum.high,
             sum.medium,
-            sum.low,
+            sum.rated_low(),
             sum.kev,
             sum.unverified
         )?;
@@ -267,9 +275,14 @@ pub fn render_markdown(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
         )?;
     }
     if !r.complete {
+        let why = if amivuln_core::is_complete(&r.sources) {
+            "an input could not be checked"
+        } else {
+            "a required source failed"
+        };
         writeln!(
             out,
-            "\n> **incomplete result**: a required source failed; do not treat this as clean"
+            "\n> **incomplete result**: {why}; do not treat this as clean"
         )?;
     }
     Ok(())

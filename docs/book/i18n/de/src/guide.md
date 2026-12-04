@@ -284,9 +284,14 @@ user_agent_suffix = "team-sre"
 `ca_file` fügt den eingebauten Wurzelzertifikaten weitere vertrauenswürdige
 hinzu (PEM, höchstens 1 MiB). `user_agent_suffix` wird an den `User-Agent`
 angehängt und ist der einzige hostspezifische Text, der den Rechner verlassen
-kann, und nur, wenn Sie ihn setzen. Eine Proxy-URL darf Zugangsdaten enthalten;
-amivuln gibt sie nie aus. Um stattdessen einen internen Mirror zu verwenden,
-setzen Sie `sources.<name>.url`.
+kann, und nur, wenn Sie ihn setzen. Um stattdessen einen internen Mirror zu
+verwenden, setzen Sie `sources.<name>.url`.
+
+Eine Proxy- oder Quell-URL kann Zugangsdaten enthalten. amivuln sendet sie an
+diesen Server und blendet sie, zusammen mit jeder Query, überall aus, wo es die
+URL zeigt, auch bei `config show`; von einem Webhook zeigt es nur den Host. Ein
+Geheimnis im Pfad einer Proxy- oder Quell-URL wird nicht als solches erkannt,
+gehört also nicht dorthin.
 
 ## Für KI-Agenten: der MCP-Server
 
@@ -339,6 +344,27 @@ Anfrage erneut, sodass ein toter Mirror den Scan nicht aufhält. Ein langsamer
 Host kann mit `min_interval` bewusst gebremst werden, das Anfragen an denselben
 Host staffelt (zum Beispiel `"100ms"`).
 
+`[general] timeout` (Standard `10s`) begrenzt jede Anfrage und die Dauer des
+Verbindungsaufbaus. Die OSV-Abfrage (`/v1/querybatch`) wartet mindestens 45 s auf
+die Antwort, weil OSV bis zu etwa 20 s an einem einzigen Quellpaket arbeitet:
+`linux` von Ubuntu braucht ungefähr so lange. Ein längerer `timeout` gilt auch
+für die Abfrage; ein kürzerer verkürzt diese Wartezeit nicht. Eine Abfrage ohne
+rechtzeitige Antwort wird höchstens einmal wiederholt (gar nicht mit
+`retries = 0`), und die Fragen, die prüfen, ob die Antworten vollständig sind,
+gehen dann nur noch an den Cache. Die Advisories, die die eingetroffenen
+Antworten nennen, werden weiterhin abgerufen. Wo eine Antwort fehlt, springt der
+Cache oder die Offline-Datenbank ein, und ohne sie ist die Quelle unvollständig.
+OSV-Abfragen haben einen eigenen Circuit Breaker, sodass fehlschlagende Abfragen
+nie den Abruf eines Advisorys verhindern. Mit den Standardwerten wird ein
+Endpunkt, der die Verbindung annimmt und schweigt, nach etwa 90 s aufgegeben,
+einer ohne Verbindung nach etwa 30 s.
+||||||| 813e089
+einen Circuit Breaker pro Endpunkt aus und wird für den Rest eines Laufs
+übersprungen (`cooldown`, standardmäßig 30 s), sodass ein toter Mirror den Scan
+nicht aufhält. Ein langsamer Host kann mit `min_interval` bewusst gebremst
+werden, das Anfragen an denselben Host staffelt (zum Beispiel `"100ms"`).
+
+
 Die Reihenfolge der Ausweichstufen ist: primärer Endpunkt, dann Mirrors, dann
 der Cache, dann die installierte Offline-Datenbank (siehe den Abschnitt zur
 Offline-Datenbank), dann Fehlschlag. `sources` in jeder Ausgabe sagt, welche
@@ -384,6 +410,12 @@ daraus und meldet diese Quellen als `stale`, sodass ein Host mit Luftspalt
 dieselben Berichtsformen erzeugt, mit Exit-Codes, die weiterhin `--fail-on`
 respektieren. `amivuln db verify` endet mit 65, wenn ein Archiv manipuliert
 ist; ein rückschrittliches `db pull` endet ebenfalls mit 65.
+
+Weder die Cache-Schlüssel noch die Datenbank enthalten die Zugangsdaten oder die
+Query einer Quell-URL. Versionen bis 1.3.1 haben sie dort abgelegt: Erstellen
+Sie eine solche Datenbank mit einer neueren Version neu und tauschen Sie die
+Geheimnisse jeder weitergegebenen Datenbank aus. `amivuln cache clear` entfernt
+sie aus dem Cache.
 
 Signieren ist bewusst nicht eingebaut: Erzeugen Sie den Projektschlüssel mit
 dem Werkzeug `minisign` und signieren Sie außerhalb von amivuln
@@ -497,7 +529,9 @@ CPE-Zuordnungstabelle ist kuratiert (`nginx` wird auf `f5:nginx` abgebildet,
 übersprungen. Die Quelle ist optional (`sources.nvd.required = false` ist der
 Standard), ein Ausfall macht das Ergebnis also nicht unvollständig. Der
 optionale API-Schlüssel hebt das Ratenlimit von 5 auf 50 Anfragen pro 30
-Sekunden.
+Sekunden. Der Schlüssel wird nur an
+`services.nvd.nist.gov` gesendet: Nennt `url` eine andere Adresse, auch einen
+Mirror, wird er nicht gesendet, und ein Lauf mit `--flatpak` weist darauf hin.
 
 ```toml
 [sources.nvd]

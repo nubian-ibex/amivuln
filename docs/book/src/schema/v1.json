@@ -61,7 +61,7 @@
     },
     "complete": {
       "type": "boolean",
-      "description": "False when a required source failed; never treat such a result as clean."
+      "description": "False when a required source failed or an input could not be checked (see unresolved); never treat such a result as clean."
     },
     "sources": {
       "type": "array",
@@ -296,6 +296,11 @@
             "low": {
               "type": "integer",
               "minimum": 0
+            },
+            "unknown": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "How many of low have unknown severity. Absent when none has."
             },
             "kev": {
               "type": "integer",

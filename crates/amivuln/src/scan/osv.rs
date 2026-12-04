@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! OSV loading: one batched query per chunk of packages, then the advisory documents.
 
+use amivuln_sources::fetch::fetch_after_failure;
+use amivuln_sources::http::{HttpError, Response};
+
 use super::{
     Config, DistroData, Duration, Ecosystem, FetchError, Fetched, Fetcher, OsvData, PackageRef,
     SourceId, SourceReport, SourceStatus, describe, fetch_cached_body, report_of, worse,
@@ -80,6 +83,7 @@ async fn name_coverage(
     base: &str,
     packages: &[(String, amivuln_core::PackageRef)],
     ids_by_package: &[Vec<String>],
+    unanswered: &mut bool,
 ) -> SourceStatus {
     let unnamed: std::collections::BTreeMap<(&str, String), Ecosystem> = packages
         .iter()
@@ -98,7 +102,7 @@ async fn name_coverage(
         })
         .filter_map(|((_, p), _)| {
             let ecosystem = p.ecosystem.osv_ecosystem()?;
-            Some(((p.name.as_str(), ecosystem), p.ecosystem))
+            Some(((p.osv_name(), ecosystem), p.ecosystem))
         })
         .collect();
     let mut queries = Vec::new();
@@ -116,7 +120,7 @@ async fn name_coverage(
         });
     }
     let mut unknown = Vec::new();
-    let answers = query_osv(f, base, &queries, Pages::First).await;
+    let answers = query_osv(f, base, &queries, Pages::First, unanswered).await;
     for (query, answer) in queries.iter().zip(answers) {
         let ids = answer.map_err(|e| describe(&e)).and_then(|d| {
             amivuln_sources::osv::parse_first_page(&d.body).map_err(|e| e.to_string())
@@ -264,6 +268,97 @@ pub(super) async fn fetch_advisories(
     (entries, status, age)
 }
 
+/// Gives the CVEs of Ubuntu packages that no matched advisory rates, other than
+/// by a CVSS 4 vector, the priority of their `UBUNTU-CVE-*` record. A security
+/// notice (`USN-*`) states none, and OSV does not return the CVE's record for a
+/// release it has no entry for. One document per such CVE; one that has no
+/// record keeps what it had, one whose record cannot be read fails the source.
+async fn rate_ubuntu_findings(
+    f: &Fetcher<'_>,
+    base: &str,
+    packages: &[(String, PackageRef)],
+    per_package: &mut [OsvData],
+) -> (SourceStatus, Duration) {
+    use futures_util::StreamExt;
+    let unrated: std::collections::BTreeSet<String> = packages
+        .iter()
+        .zip(per_package.iter())
+        .filter(|((_, p), _)| matches!(p.ecosystem, Ecosystem::Ubuntu(_)))
+        .flat_map(|((_, p), data)| {
+            data.ids()
+                .into_iter()
+                .filter(|cve| data.stated_severity_for(cve, p.osv_name()).is_none())
+        })
+        .collect();
+    let mut status = SourceStatus::Ok;
+    if unrated.len() > MAX_OSV_ADVISORIES {
+        status = SourceStatus::Failed(format!(
+            "{} Ubuntu CVE records exceeded the fetch limit of {MAX_OSV_ADVISORIES}",
+            unrated.len()
+        ));
+    }
+    let results: Vec<_> = futures_util::stream::iter(unrated.into_iter().take(MAX_OSV_ADVISORIES))
+        .map(|cve| async move {
+            let rating = fetch_ubuntu_priority(f, base, &cve).await;
+            (cve, rating)
+        })
+        .buffered(ADVISORY_PARALLEL)
+        .collect()
+        .await;
+    let mut age = Duration::ZERO;
+    for (cve, rating) in results {
+        match rating {
+            Ok((rating, fetched, old)) => {
+                status = worse(status, fetched);
+                age = age.max(old);
+                let Some(rating) = rating else { continue };
+                for ((_, p), data) in packages.iter().zip(per_package.iter_mut()) {
+                    if matches!(p.ecosystem, Ecosystem::Ubuntu(_)) && data.knows(&cve) {
+                        data.rate(&cve, &rating);
+                    }
+                }
+            }
+            Err(why) => {
+                status = worse(
+                    status,
+                    SourceStatus::Failed(format!("the severity of {cve} could not be read: {why}")),
+                );
+            }
+        }
+    }
+    (status, age)
+}
+
+/// The body cached for a record OSV has none of. No record looks like it.
+const ABSENT_RECORD: &[u8] = b"{\"amivuln\":\"no Ubuntu record\"}";
+
+/// The priority of one CVE's Ubuntu record, with the status and age of the
+/// document. No record at all is an answer, not a failure, and is remembered,
+/// so an offline run with the same cache stays complete.
+async fn fetch_ubuntu_priority(
+    f: &Fetcher<'_>,
+    base: &str,
+    cve: &str,
+) -> Result<(Option<String>, SourceStatus, Duration), String> {
+    let Some(id) = amivuln_sources::osv::ubuntu_record_id(cve) else {
+        return Ok((None, SourceStatus::Ok, Duration::ZERO));
+    };
+    let key = format!("osv-advisory:{id}");
+    let url = format!("{base}/v1/vulns/{id}");
+    match fetch_cached_body(&f.ctx(), &key, &url, None).await {
+        Ok(doc) if doc.body == ABSENT_RECORD => Ok((None, doc.status, doc.age)),
+        Ok(doc) => amivuln_sources::osv::ubuntu_priority(&doc.body, cve)
+            .map(|rating| (rating, doc.status, doc.age))
+            .map_err(|e| e.to_string()),
+        Err(FetchError::Unavailable(HttpError::Status(404))) => {
+            // A cache write that fails only costs the next run a request.
+            let _ = f.cache.put(&key, ABSENT_RECORD, None, None, f.now);
+            Ok((None, SourceStatus::Ok, Duration::ZERO))
+        }
+        Err(e) => Err(describe(&e)),
+    }
+}
+
 /// One package asked about in one OSV ecosystem.
 pub(super) struct OsvQuery<'a> {
     name: &'a str,
@@ -310,25 +405,27 @@ fn batch_of(queries: &[(&OsvQuery<'_>, Option<&str>)]) -> Option<String> {
     amivuln_sources::osv::batch_request_many(&asked).ok()
 }
 
-/// Sends one `querybatch` request and returns the answer of each query, or
-/// `None` when the network or the answer failed.
+/// Sends one `querybatch` request and returns the answer of each query:
+/// `None` when the answer cannot be used, an error when the request failed.
 async fn post_batch(
     f: &Fetcher<'_>,
     url: &str,
     queries: &[(&OsvQuery<'_>, Option<&str>)],
-) -> Option<Vec<Vec<u8>>> {
-    let request = batch_of(queries)?;
-    let Ok(amivuln_sources::http::Response::Fresh { body, .. }) = f.http.post(url, &request).await
-    else {
-        return None;
+) -> Result<Option<Vec<Vec<u8>>>, HttpError> {
+    let Some(request) = batch_of(queries) else {
+        return Ok(None);
     };
-    amivuln_sources::osv::split_batch(&body, queries.len()).ok()
+    let Response::Fresh { body, .. } = f.http.post_query(url, &request).await? else {
+        return Ok(None);
+    };
+    Ok(amivuln_sources::osv::split_batch(&body, queries.len()).ok())
 }
 
 /// Reads the pages OSV left for the next request and joins them to the answers.
 /// An answer whose pages cannot all be read stays as it is, so that reading its
-/// ids fails and the source is not complete.
-async fn read_next_pages(f: &Fetcher<'_>, url: &str, slots: &mut [Slot<'_, '_>]) {
+/// ids fails and the source is not complete. Returns whether a request for
+/// pages went unanswered.
+async fn read_next_pages(f: &Fetcher<'_>, url: &str, slots: &mut [Slot<'_, '_>]) -> bool {
     for _ in 1..MAX_PAGES {
         let mut open: Vec<(&mut Slot<'_, '_>, String)> = slots
             .iter_mut()
@@ -341,22 +438,24 @@ async fn read_next_pages(f: &Fetcher<'_>, url: &str, slots: &mut [Slot<'_, '_>])
             })
             .collect();
         if open.is_empty() {
-            return;
+            return false;
         }
         for chunk in open.chunks_mut(OSV_BATCH) {
             let asked: Vec<_> = chunk
                 .iter()
                 .map(|(slot, token)| (slot.query, Some(token.as_str())))
                 .collect();
-            let Some(parts) = post_batch(f, url, &asked).await else {
-                return;
+            let parts = match post_batch(f, url, &asked).await {
+                Ok(Some(parts)) => parts,
+                Err(HttpError::Timeout) => return true,
+                Ok(None) | Err(_) => return false,
             };
             for ((slot, _), part) in chunk.iter_mut().zip(parts) {
                 let Some(Ok(doc)) = &mut slot.answer else {
                     continue;
                 };
                 let Ok(merged) = amivuln_sources::osv::merge_pages(&doc.body, &part) else {
-                    return;
+                    return false;
                 };
                 if Pages::All.answered_by(&merged) {
                     // A cache write that fails only costs the next run a request.
@@ -366,6 +465,7 @@ async fn read_next_pages(f: &Fetcher<'_>, url: &str, slots: &mut [Slot<'_, '_>])
             }
         }
     }
+    false
 }
 
 /// The answers to `queries`, in order. Fresh cache entries are used as they
@@ -373,11 +473,17 @@ async fn read_next_pages(f: &Fetcher<'_>, url: &str, slots: &mut [Slot<'_, '_>])
 /// cached as the answer of its own query. Whatever a batch could not answer
 /// falls back to the per-query path (stale cache, offline database, error).
 /// With [`Pages::All`] the remaining pages of long answers are read too.
+///
+/// A request OSV leaves unanswered is not sent again query by query, which
+/// would only repeat the wait. Once it costs an answer the cache cannot stand
+/// in for, no other query is sent. `unanswered` records it for the pass: a
+/// later call given it set answers from the cache alone (ADR-0028).
 pub(super) async fn query_osv(
     f: &Fetcher<'_>,
     base: &str,
     queries: &[OsvQuery<'_>],
     pages: Pages,
+    unanswered: &mut bool,
 ) -> Vec<Result<Fetched, FetchError>> {
     let url = format!("{base}/v1/querybatch");
     let mut slots: Vec<Slot<'_, '_>> = queries
@@ -401,13 +507,28 @@ pub(super) async fn query_osv(
             }));
         }
     }
-    if !f.offline {
+    // Whether to send nothing more.
+    let mut stop = *unanswered;
+    if !f.offline && !stop {
         let mut pending: Vec<&mut Slot<'_, '_>> =
             slots.iter_mut().filter(|s| s.answer.is_none()).collect();
         for chunk in pending.chunks_mut(OSV_BATCH) {
             let asked: Vec<_> = chunk.iter().map(|s| (s.query, None)).collect();
-            let Some(parts) = post_batch(f, &url, &asked).await else {
-                continue;
+            let parts = match post_batch(f, &url, &asked).await {
+                Ok(Some(parts)) => parts,
+                Err(HttpError::Timeout) => {
+                    *unanswered = true;
+                    for slot in chunk.iter_mut() {
+                        let kept = fetch_after_failure(&f.ctx(), &slot.key, HttpError::Timeout);
+                        stop |= kept.is_err();
+                        slot.answer = Some(kept);
+                    }
+                    if stop {
+                        break;
+                    }
+                    continue;
+                }
+                Ok(None) | Err(_) => continue,
             };
             for (slot, part) in chunk.iter_mut().zip(parts) {
                 // A part with pages left is cached once they are joined. A
@@ -424,13 +545,23 @@ pub(super) async fn query_osv(
         }
     }
     for slot in &mut slots {
-        if slot.answer.is_none() {
-            slot.answer =
-                Some(fetch_cached_body(&f.ctx(), &slot.key, &url, Some(&slot.query.body)).await);
+        if slot.answer.is_some() {
+            continue;
         }
+        let answer = if stop {
+            fetch_after_failure(&f.ctx(), &slot.key, HttpError::Timeout)
+        } else {
+            let answer = fetch_cached_body(&f.ctx(), &slot.key, &url, Some(&slot.query.body)).await;
+            if matches!(answer, Err(FetchError::Unavailable(HttpError::Timeout))) {
+                stop = true;
+                *unanswered = true;
+            }
+            answer
+        };
+        slot.answer = Some(answer);
     }
-    if pages == Pages::All && !f.offline {
-        read_next_pages(f, &url, &mut slots).await;
+    if pages == Pages::All && !f.offline && !stop {
+        *unanswered |= read_next_pages(f, &url, &mut slots).await;
     }
     slots.into_iter().filter_map(|s| s.answer).collect()
 }
@@ -474,6 +605,7 @@ async fn distro_coverage(
     base: &str,
     packages: &[(String, PackageRef)],
     asked: &[(String, Vec<String>)],
+    unanswered: &mut bool,
 ) -> SourceStatus {
     let mut status = SourceStatus::Ok;
     let mut silent = std::collections::BTreeMap::new();
@@ -530,7 +662,7 @@ async fn distro_coverage(
         }
         let mut found = false;
         let mut failure = None;
-        for answer in query_osv(f, base, &probe, Pages::First).await {
+        for answer in query_osv(f, base, &probe, Pages::First, unanswered).await {
             let ids = answer.map_err(|e| describe(&e)).and_then(|d| {
                 amivuln_sources::osv::parse_first_page(&d.body).map_err(|e| e.to_string())
             });
@@ -621,7 +753,11 @@ pub(super) async fn load_osv(
             }
         }
     }
-    let answers = query_osv(f, base, &queries, Pages::All).await;
+    // Set once a question of this pass goes unanswered: the coverage questions
+    // that follow are then not asked, and the advisories are fetched all the
+    // same.
+    let mut unanswered = false;
+    let answers = query_osv(f, base, &queries, Pages::All, &mut unanswered).await;
     let mut ids_by_package: Vec<Vec<String>> = vec![Vec::new(); packages.len()];
     // One entry per (OSV ecosystem, advisory ids found there).
     let mut asked: Vec<(String, Vec<String>)> = Vec::new();
@@ -647,11 +783,10 @@ pub(super) async fn load_osv(
         }
         asked.push((query.ecosystem.clone(), found));
     }
-    status = worse(status, distro_coverage(f, base, packages, &asked).await);
-    status = worse(
-        status,
-        name_coverage(f, base, packages, &ids_by_package).await,
-    );
+    let covered = distro_coverage(f, base, packages, &asked, &mut unanswered).await;
+    status = worse(status, covered);
+    let named = name_coverage(f, base, packages, &ids_by_package, &mut unanswered).await;
+    status = worse(status, named);
     for ids in &mut ids_by_package {
         ids.sort();
         ids.dedup();
@@ -659,7 +794,11 @@ pub(super) async fn load_osv(
     let (entries, adv_status, adv_age) = fetch_all_advisories(f, base, &asked).await;
     status = worse(status, adv_status);
     age = age.max(adv_age);
-    let per_package = split_per_package(&entries, &ids_by_package);
+    let mut per_package = split_per_package(&entries, &ids_by_package);
+    let (rating_status, rating_age) =
+        rate_ubuntu_findings(f, base, packages, &mut per_package).await;
+    status = worse(status, rating_status);
+    age = age.max(rating_age);
     (
         Some(DistroData::Osv(per_package)),
         report_of(SourceId::Osv, required, status, age),
@@ -672,6 +811,8 @@ mod tests {
     use crate::scan::{Fetcher, PackageRef};
     use amivuln_cache::{Cache, Policy as CachePolicy};
     use amivuln_sources::http::{HttpClient, HttpConfig};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn rocky_is_asked_by_binary_and_source_name() {
@@ -755,6 +896,295 @@ mod tests {
         fetch_advisories(&f, "https://osv.invalid", "Debian:12", ids)
             .await
             .1
+    }
+
+    /// A client whose requests get 100 ms and queries 1 s, with no wait
+    /// between attempts.
+    fn short_limits() -> HttpClient {
+        HttpClient::new(HttpConfig {
+            timeout: Duration::from_millis(100),
+            query_timeout: Duration::from_secs(1),
+            allow_insecure: true,
+            retry: amivuln_sources::resilience::RetryPolicy {
+                base: Duration::from_millis(1),
+                ..Default::default()
+            },
+            ..HttpConfig::default()
+        })
+        .unwrap()
+    }
+
+    fn queries_for(names: &[&'static str]) -> Vec<OsvQuery<'static>> {
+        names
+            .iter()
+            .map(|name| OsvQuery {
+                name,
+                ecosystem: "Debian:12".to_owned(),
+                version: "1".to_owned(),
+                body: amivuln_sources::osv::batch_request(name, "Debian:12", "1").unwrap(),
+            })
+            .collect()
+    }
+
+    /// Asks every page of `queries` of `server`, with `cache` as it is.
+    async fn ask(
+        server: &MockServer,
+        cache: &Cache,
+        queries: &[OsvQuery<'_>],
+    ) -> Vec<Result<Fetched, FetchError>> {
+        let http = short_limits();
+        let f = Fetcher {
+            http: &http,
+            cache,
+            now: 500,
+            policy: CachePolicy {
+                ttl: 100,
+                stale_max_age: 1000,
+            },
+            offline: false,
+            offline_db: None,
+            nvd_http: None,
+        };
+        query_osv(&f, &server.uri(), queries, Pages::All, &mut false).await
+    }
+
+    /// An OSV that answers with one advisory for `openssl` and one for `curl`,
+    /// nothing for any other name, and never answers a request whose body holds
+    /// `silent`. With `paged`, `openssl` has a next page.
+    async fn partly_silent(silent: &'static str, paged: bool) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let body = String::from_utf8_lossy(&request.body).into_owned();
+                let asked: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                let results: Vec<_> = asked["queries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|q| match q["package"]["name"].as_str() {
+                        Some("openssl") if paged => serde_json::json!({
+                            "vulns": [{"id": "DEBIAN-CVE-2099-0001"}],
+                            "next_page_token": "two"
+                        }),
+                        Some("openssl") => {
+                            serde_json::json!({"vulns": [{"id": "DEBIAN-CVE-2099-0001"}]})
+                        }
+                        Some("curl") => {
+                            serde_json::json!({"vulns": [{"id": "DEBIAN-CVE-2099-0002"}]})
+                        }
+                        _ => serde_json::json!({}),
+                    })
+                    .collect();
+                let answer = ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "results": results }));
+                if body.contains(silent) {
+                    answer.set_delay(Duration::from_secs(30))
+                } else {
+                    answer
+                }
+            })
+            .mount(&server)
+            .await;
+        for (name, number) in [("openssl", "0001"), ("curl", "0002")] {
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/vulns/DEBIAN-CVE-2099-{number}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": format!("DEBIAN-CVE-2099-{number}"),
+                    "upstream": [format!("CVE-2099-{number}")],
+                    "affected": [{
+                        "package": {"name": name, "ecosystem": "Debian:12"},
+                        "ranges": [{"type": "ECOSYSTEM", "events": [
+                            {"introduced": "0"}, {"fixed": "9"}
+                        ]}]
+                    }]
+                })))
+                .mount(&server)
+                .await;
+        }
+        server
+    }
+
+    /// Loads `names`, given without a source package, from `server` with an
+    /// empty cache. Returns how many advisory entries each package got, and
+    /// the status of the source.
+    async fn load(server: &MockServer, names: &[&str]) -> (Vec<usize>, SourceStatus) {
+        let packages: Vec<(String, PackageRef)> = names
+            .iter()
+            .map(|name| {
+                let package = PackageRef {
+                    module_stream: None,
+                    ecosystem: Ecosystem::Debian(12),
+                    name: (*name).to_owned(),
+                    source_name: None,
+                    source_vr: None,
+                    version: amivuln_core::Version::Deb("1".parse().unwrap_or_else(|n| match n {})),
+                    arch: None,
+                    upstream: None,
+                    slot: None,
+                    provenance: amivuln_core::Provenance::UserInput,
+                };
+                ((*name).to_owned(), package)
+            })
+            .collect();
+        let mut cfg = Config::default();
+        cfg.sources.distro.url = Some(server.uri());
+        let http = short_limits();
+        let cache = Cache::in_memory().unwrap();
+        let f = Fetcher {
+            http: &http,
+            cache: &cache,
+            now: 500,
+            policy: CachePolicy {
+                ttl: 100,
+                stale_max_age: 1000,
+            },
+            offline: false,
+            offline_db: None,
+            nvd_http: None,
+        };
+        let (data, report) = load_osv(&f, &cfg, &packages, false).await;
+        let Some(DistroData::Osv(per_package)) = data else {
+            return (Vec::new(), report.status);
+        };
+        let found = per_package.iter().map(|d| d.entries().len()).collect();
+        (found, report.status)
+    }
+
+    /// Requests the server got, queries first.
+    async fn requests(server: &MockServer) -> (usize, usize) {
+        let all = server.received_requests().await.unwrap();
+        let queries = all.iter().filter(|r| r.method.as_str() == "POST").count();
+        (queries, all.len() - queries)
+    }
+
+    /// The advisories behind the answers that came are fetched whatever other
+    /// question went unanswered, and no further question follows that one.
+    #[tokio::test]
+    async fn advisories_are_still_fetched_after_an_unanswered_next_page() {
+        let server = partly_silent("page_token", true).await;
+        // `libfoo` has nothing, so its name would be asked about next.
+        let (found, status) = load(&server, &["openssl", "curl", "libfoo"]).await;
+        assert_eq!(found, [1, 1, 0], "{status:?}");
+        assert!(matches!(status, SourceStatus::Failed(_)), "{status:?}");
+        // The batch, and the next page twice.
+        assert_eq!(requests(&server).await, (3, 2));
+    }
+
+    #[tokio::test]
+    async fn advisories_are_still_fetched_after_an_unanswered_coverage_question() {
+        // The version no package ever had marks the coverage questions.
+        let server = partly_silent("0.0.1-1", false).await;
+        let (found, status) = load(&server, &["openssl", "curl", "libfoo"]).await;
+        assert_eq!(found, [1, 1, 0], "{status:?}");
+        assert!(matches!(status, SourceStatus::Failed(_)), "{status:?}");
+        assert_eq!(requests(&server).await, (3, 2));
+    }
+
+    /// An unanswered batch the cache stands in for loses nothing, so the other
+    /// batches are still asked.
+    #[tokio::test]
+    async fn a_batch_the_cache_covers_does_not_end_the_asking() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(answer(OSV_BATCH).set_delay(Duration::from_secs(30)))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(answer(1))
+            .mount(&server)
+            .await;
+        let names: Vec<&'static str> = (0..=OSV_BATCH)
+            .map(|i| &*Box::leak(format!("p{i}").into_boxed_str()))
+            .collect();
+        let queries = queries_for(&names);
+        let cache = Cache::in_memory().unwrap();
+        for query in &queries[..OSV_BATCH] {
+            let key = format!("osv:{}", query.body);
+            cache
+                .put(&key, br#"{"results":[{}]}"#, None, None, 0)
+                .unwrap();
+        }
+        let answers = ask(&server, &cache, &queries).await;
+        assert!(answers.iter().all(Result::is_ok), "{:?}", answers.last());
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    fn answer(results: usize) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": vec![serde_json::json!({}); results]
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_batch_slower_than_the_request_timeout_is_answered() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(answer(2).set_delay(Duration::from_millis(300)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let cache = Cache::in_memory().unwrap();
+        let answers = ask(&server, &cache, &queries_for(&["linux", "bash"])).await;
+        assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_batch_is_not_asked_again_query_by_query() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(answer(3).set_delay(Duration::from_secs(30)))
+            .mount(&server)
+            .await;
+        let cache = Cache::in_memory().unwrap();
+        let queries = queries_for(&["linux", "bash", "curl"]);
+        // A stale answer still stands in for the one the network did not give.
+        let key = format!("osv:{}", queries[1].body);
+        cache
+            .put(&key, br#"{"results":[{}]}"#, None, None, 0)
+            .unwrap();
+        let answers = ask(&server, &cache, &queries).await;
+        assert!(
+            matches!(
+                answers.as_slice(),
+                [
+                    Err(FetchError::Unavailable(HttpError::Timeout)),
+                    Ok(Fetched {
+                        status: SourceStatus::Stale,
+                        ..
+                    }),
+                    Err(FetchError::Unavailable(HttpError::Timeout)),
+                ]
+            ),
+            "{answers:?}"
+        );
+        // The batch and its one repetition.
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_first_unanswered_single_query_ends_the_asking() {
+        let server = MockServer::start().await;
+        // The batch fails at once, every query after it gets no answer.
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(answer(1).set_delay(Duration::from_secs(30)))
+            .mount(&server)
+            .await;
+        let cache = Cache::in_memory().unwrap();
+        let answers = ask(&server, &cache, &queries_for(&["linux", "bash", "curl"])).await;
+        assert!(
+            answers
+                .iter()
+                .all(|a| matches!(a, Err(FetchError::Unavailable(HttpError::Timeout)))),
+            "{answers:?}"
+        );
+        // The batch, then one query twice.
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
     }
 
     #[tokio::test]

@@ -7,15 +7,18 @@ use std::io::Write;
 use amivuln_core::i18n::tr_args;
 use amivuln_core::{
     Condition, CveReport, CveState, ExitCode, Finding, PendingReport, RestartItem, RestartReport,
-    Verdict, cve_answers, exit_code, is_complete, pending_updates,
+    Verdict, cve_answers, exit_code, pending_updates,
 };
 use amivuln_report::{
     RenderOptions, render_cve_report, render_pending_report, render_restart_report,
 };
 use amivuln_resolve::scan_stale;
 
-use crate::app::{CheckMode, Env, check_with, host_ecosystem, host_meta, settings, today, usage};
-use crate::cli::Cli;
+use crate::app::{
+    CheckMode, Env, check_with, host_ecosystem, host_meta, result_complete, run_conditions, say,
+    settings, today, usage,
+};
+use crate::cli::{Cli, Global};
 use crate::scan::{evaluate, owners, resolve_scope, running_services};
 
 fn now_string(env: &Env) -> String {
@@ -35,6 +38,47 @@ fn valid_cve(id: &str) -> bool {
         && year.bytes().all(|b| b.is_ascii_digit())
         && (4..=12).contains(&seq.len())
         && seq.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The single targets given on the command line.
+fn targets_given(g: &Global) -> Vec<&'static str> {
+    let given = [
+        ("--package", !g.package.is_empty()),
+        ("--file", !g.file.is_empty()),
+        ("--pid", !g.pid.is_empty()),
+        ("--purl", !g.purl.is_empty()),
+    ];
+    given
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(o, _)| *o)
+        .collect()
+}
+
+/// Every option that adds to what is checked.
+pub(crate) fn host_inputs(g: &Global) -> Vec<&'static str> {
+    let given = [
+        ("--packages-from", g.packages_from.is_some()),
+        ("--sbom", g.sbom.is_some()),
+        ("--container", !g.container.is_empty()),
+        ("--kernel", g.extras.kernel),
+        ("--flatpak", g.extras.flatpak),
+    ];
+    let mut list = targets_given(g);
+    list.extend(given.iter().filter(|(_, on)| *on).map(|(o, _)| *o));
+    list
+}
+
+/// Refuses inputs `command` would drop: its answer would be about something
+/// other than what was asked, and would read as an answer about it.
+pub(crate) fn refuse_unread(command: &str, options: &[&str]) -> Result<(), String> {
+    if options.is_empty() {
+        return Ok(());
+    }
+    Err(tr_args(
+        "arg.input_unread",
+        &[("command", &command), ("options", &options.join(", "))],
+    ))
 }
 
 /// `amivuln cve CVE-ID...`: exit 1 when any installed package is affected.
@@ -60,7 +104,10 @@ pub(crate) fn cve(
         );
     }
     let ids: Vec<String> = ids.iter().map(|i| i.to_ascii_uppercase()).collect();
-    let (resolved, _) = match resolve_scope(
+    if let Err(m) = refuse_unread("cve", &targets_given(&cli.global)) {
+        return usage(err, &m);
+    }
+    let (resolved, unresolved) = match resolve_scope(
         cli,
         &[],
         cli.global.packages_from.is_none()
@@ -70,6 +117,7 @@ pub(crate) fn cve(
             && !cli.global.extras.kernel,
         eco,
         false,
+        &mut Vec::new(),
     ) {
         Ok(v) => v,
         Err(m) => return usage(err, &m),
@@ -79,17 +127,22 @@ pub(crate) fn cve(
         Err(code) => return code,
     };
     let known = ev.known.clone();
-    let answers = cve_answers(&ids, &ev.targets, |id| known.iter().any(|k| k == id));
+    // An input that was not checked may hold an affected package, so no CVE is
+    // "not affected" while there is one.
+    let answers = cve_answers(&ids, &ev.targets, |id| {
+        unresolved.is_empty() && known.iter().any(|k| k == id)
+    });
     let all_findings: Vec<Finding> = ev.targets.iter().flat_map(|t| t.findings.clone()).collect();
     let suppressed = amivuln_core::suppress(&all_findings, &s.ignores, &today(env));
     let report = CveReport {
         tool_version: env!("CARGO_PKG_VERSION").to_owned(),
         generated_at: now_string(env),
         host: host_meta(eco),
-        complete: is_complete(&ev.sources),
+        complete: result_complete(&ev.sources, &unresolved),
         suppressed,
         sources: ev.sources,
         answers,
+        unresolved,
     };
     if let Err(e) = render_cve_report(
         &report,
@@ -104,14 +157,11 @@ pub(crate) fn cve(
         // A closed pipe (`| head`) is not an error worth a message. The run
         // goes on to its exit code, which the reader does not change.
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            let _ = writeln!(err, "{}", tr_args("error.write_report", &[("error", &e)]));
+            say(err, &tr_args("error.write_report", &[("error", &e)]));
             return ExitCode::Internal;
         }
     }
-    let mut conditions = Vec::new();
-    if !report.complete && s.config.policy.fail_on_incomplete {
-        conditions.push(Condition::Incomplete);
-    }
+    let mut conditions = run_conditions(&s, &report.sources, !report.unresolved.is_empty());
     if report
         .answers
         .iter()
@@ -132,7 +182,10 @@ pub(crate) fn pending(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn W
         Ok(e) => e,
         Err(m) => return usage(err, &m),
     };
-    let (resolved, _) = match resolve_scope(
+    if let Err(m) = refuse_unread("pending", &targets_given(&cli.global)) {
+        return usage(err, &m);
+    }
+    let (resolved, unresolved) = match resolve_scope(
         cli,
         &[],
         cli.global.packages_from.is_none()
@@ -140,6 +193,7 @@ pub(crate) fn pending(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn W
             && cli.global.container.is_empty(),
         eco,
         false,
+        &mut Vec::new(),
     ) {
         Ok(v) => v,
         Err(m) => return usage(err, &m),
@@ -158,11 +212,12 @@ pub(crate) fn pending(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn W
         tool_version: env!("CARGO_PKG_VERSION").to_owned(),
         generated_at: now_string(env),
         host: host_meta(eco),
-        complete: is_complete(&ev.sources),
+        complete: result_complete(&ev.sources, &unresolved),
         suppressed: suppressed.clone(),
         updates: pending_updates(&ev.targets, &suppressed),
         without_fix,
         sources: ev.sources,
+        unresolved,
     };
     if let Err(e) = render_pending_report(
         &report,
@@ -177,14 +232,11 @@ pub(crate) fn pending(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn W
         // A closed pipe (`| head`) is not an error worth a message. The run
         // goes on to its exit code, which the reader does not change.
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            let _ = writeln!(err, "{}", tr_args("error.write_report", &[("error", &e)]));
+            say(err, &tr_args("error.write_report", &[("error", &e)]));
             return ExitCode::Internal;
         }
     }
-    let mut conditions = Vec::new();
-    if !report.complete && s.config.policy.fail_on_incomplete {
-        conditions.push(Condition::Incomplete);
-    }
+    let mut conditions = run_conditions(&s, &report.sources, !report.unresolved.is_empty());
     let unsuppressed: Vec<Finding> = findings
         .iter()
         .filter(|f| !suppressed.contains_key(&f.id))
@@ -207,17 +259,21 @@ pub(crate) fn services(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn 
     };
     let mode = CheckMode {
         hide_clean: true,
-        unresolved_is_fatal: false,
+        discovered: true,
     };
     check_with(cli, &units, false, mode, env, out, err)
 }
 
-/// `amivuln restart`: processes that run files an update replaced.
+/// `amivuln restart`: processes that run files an update replaced. Exit 1 when
+/// one does; else 3 when not every process could be inspected.
 pub(crate) fn restart(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode {
     let (s, _) = match settings(&cli.global, env) {
         Ok(v) => v,
         Err(m) => return usage(err, &m),
     };
+    if let Err(m) = refuse_unread("restart", &host_inputs(&cli.global)) {
+        return usage(err, &m);
+    }
     let scan = scan_stale(std::path::Path::new("/proc"));
     // Package ownership is a courtesy: on an unsupported distribution the scan
     // still works, it just cannot name packages.
@@ -282,14 +338,17 @@ pub(crate) fn restart(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn W
         // A closed pipe (`| head`) is not an error worth a message. The run
         // goes on to its exit code, which the reader does not change.
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            let _ = writeln!(err, "{}", tr_args("error.write_report", &[("error", &e)]));
+            say(err, &tr_args("error.write_report", &[("error", &e)]));
             return ExitCode::Internal;
         }
     }
-    if report.items.is_empty() {
+    // A restart that is needed is certain, whatever else was not seen.
+    if !report.items.is_empty() {
+        ExitCode::PolicyViolation
+    } else if report.is_complete() {
         ExitCode::Success
     } else {
-        ExitCode::PolicyViolation
+        ExitCode::TargetNotResolved
     }
 }
 

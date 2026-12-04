@@ -207,7 +207,7 @@ fn cyclonedx_vulnerability(f: &Finding, purl: &str, version: &str) -> Value {
 ///
 /// A package is a component whether or not it has findings, so the document
 /// is also the host's software inventory. The `amivuln:complete` property says
-/// whether every required source answered.
+/// whether every required source answered and every input was checked.
 ///
 /// # Errors
 ///

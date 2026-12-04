@@ -30,7 +30,16 @@ The last lines list every source that was consulted, its status
 (`ok`, `stale`, `failed`, `skipped`), its age, and whether the result is
 complete. A required source that failed makes the result **incomplete**: the
 output says so loudly and the exit code is 2, so an outage can never look like
-a clean scan.
+a clean scan. An input that could not be checked (a package that does not
+resolve, a container that cannot be exported, an empty list) is listed as
+`unresolved`, makes the result incomplete too, and exits 3.
+
+A distribution release past its support fails its source the same way, with the
+release and the date in the detail, because newer security fixes may be missing
+from the data. The findings are still listed. Upgrade the release; the dates are
+in [Data sources](sources.md#releases-past-their-support). Turning
+`sources.distro.required` or `policy.fail_on_incomplete` off accepts it, and
+accepts a real outage too.
 
 A distribution release past its support fails its source the same way, with the
 release and the date in the detail, because newer security fixes may be missing
@@ -47,11 +56,27 @@ Linux or AlmaLinux advisory opens with, Red Hat's classification, and the
 textual severity of a language advisory. When a distribution advisory states no rating, its CVSS 3
 vector is rated (the distribution's vector before NVD's).
 
+An advisory with no CVSS 3 vector is rated from its CVSS 4.0 vector, when it
+has one. Only the base metrics are read, as for version 3: an advisory whose
+vector also says that no exploit is known (`E:U`) can read higher here than the
+score published with it. Such a rating never replaces one that another
+advisory of the same CVE gives, nor Ubuntu's priority described below.
+
+An Ubuntu security notice (`USN-*`) states no priority, and OSV answers with it
+alone when the CVE's own record has no entry for the release. For a CVE no
+matched advisory rates, or rates only by a CVSS 4.0 vector, amivuln reads the
+priority from that record (`UBUNTU-CVE-*`), one document per CVE, cached like
+any advisory. It changes no verdict or fixed version. A record that cannot be
+read makes the result incomplete, so offline use needs a cache or offline
+database built by a version that reads it.
+
 Some advisories carry neither, openSUSE's among them. Those findings are
-`unknown` in the JSON, are counted with the low ones in the summary and in the
-host score, and no `--fail-on` severity level can judge them: the run says so
-on stderr (`-q` silences it). Use `--fail-on kev` or `--fail-on-epss` where
-that matters.
+`unknown` in the JSON. The text and Markdown summaries count them apart, as
+`UNKNOWN`, when there is any. The JSON `summary.low` of a target and the one of
+the webhook notification keep counting them, with `summary.unknown` saying how
+many of those they are, and the host score weighs them as low. No `--fail-on`
+severity level can judge them: the run says so on stderr (`-q` silences it).
+Use `--fail-on kev` or `--fail-on-epss` where that matters.
 
 ## Use in CI
 
@@ -115,6 +140,13 @@ kernel-core 7.2.15-200.fc44 (Fedora 44)  <- --kernel 7.2.15-200.fc44.x86_64
   CRITICAL 0   HIGH 0   MEDIUM 1   LOW 0   KEV 0
   Fixed in: 7.3.3-200.fc44  (dnf upgrade kernel-core)
 ```
+
+On Gentoo, where genkernel and hand-built kernels leave an image in `/boot` that
+no package records, the package that installed the source tree of that release is
+checked instead (`/lib/modules/RELEASE/build` or `source`, then
+`/usr/src/linux-RELEASE`). The GLSAs cover no kernel, so the answer there names
+the package and is incomplete (exit 2, ADR-0031); a kernel no package installed
+is unresolved (exit 3).
 
 It is judged by the distribution's data like any package: an upstream version
 is never matched against the kernel's own CVE records, because a distribution
@@ -244,8 +276,9 @@ closed.
 The statements are this tool's assessment of this host, not an attestation
 by the distribution. A run that was incomplete is marked
 `amivuln:complete = false` in the CycloneDX metadata, and a package amivuln
-could not resolve is counted in `amivuln:unresolved`; the exit code is 2 as
-usual. The output is deterministic: components and statements are sorted by
+could not resolve is counted in `amivuln:unresolved`; the exit code is 2 for a
+failed source and 3 for an unresolved input. SARIF, CSV and OpenVEX carry no
+such mark: read the exit code. The output is deterministic: components and statements are sorted by
 purl, and nothing random (no serial number) is added. The tests validate both
 documents against the official schemas.
 
@@ -274,7 +307,9 @@ sudo systemctl enable --now amivuln.timer
 
 Adjust `ExecStart` and `ReadWritePaths` when the textfile directory differs.
 Exit codes 1 (policy), 2 (incomplete) and 3 (unresolved) still write a valid
-file, so the unit only fails on a usage or internal error.
+file, so the unit only fails on a usage or internal error. Alert on
+`amivuln_run_complete == 0`: it covers both a failed source and an input that
+could not be checked.
 
 ## Behind a proxy or a corporate CA
 
@@ -289,9 +324,13 @@ user_agent_suffix = "team-sre"
 
 `ca_file` adds trusted roots to the built-in ones (PEM, at most 1 MiB).
 `user_agent_suffix` is appended to the `User-Agent` and is the only
-host-specific text that can leave the machine, only when you set it. A proxy
-URL may carry credentials; amivuln never prints it. To use an internal mirror
-instead, set `sources.<name>.url`.
+host-specific text that can leave the machine, only when you set it. To use an
+internal mirror instead, set `sources.<name>.url`.
+
+A proxy or source URL may carry credentials. amivuln sends them to that server
+and hides them, with any query, wherever it shows the URL, `config show`
+included; of a webhook it shows the host alone. A secret written in the path of
+a proxy or source URL is not recognized as one, so keep it out of there.
 
 ## For AI agents: the MCP server
 
@@ -313,17 +352,22 @@ the result is the same versioned report the command line prints.
 There is no shell, no file path input and no way to pass options: a target that
 starts with `-` or holds control characters is refused. The server updates the
 local cache like any other run; pass `--offline` or `--no-cache` to
-`amivuln mcp` to restrict that. Always read `complete` and `sources` in a
-result before treating an empty list as clean.
+`amivuln mcp` to restrict that. Always read `complete`, `sources` and
+`unresolved` in a result before treating an empty list as clean. The server
+takes `--config`, `--offline` and `--no-cache`; an input such as `--container`
+or `--distro` given to it is refused, because no tool would read it.
 
 ## Checking an SBOM
 
 `amivuln --sbom bom.cdx.json --distro fedora:44 --fail-on high` reads a
 CycloneDX JSON document (any 1.x), checks every component whose purl is an
 `rpm`, `deb`, `apk` or `alpm` package and leaves the host alone. A purl whose
-namespace disagrees with `--distro` is an error. Components that are not OS
+namespace disagrees with `--distro` is an error, and so is one whose `distro`
+qualifier names another release (see [The release a purl
+states](#the-release-a-purl-states)). Components that are not OS
 packages (npm, PyPI, Maven and so on) are not dropped silently: they appear as
-`unresolved` entries, one per purl type with a count, and the run exits with 3.
+`unresolved` entries, one per purl type with a count, the result is incomplete
+and the run exits with 3. `cve` then answers `unknown`, never `not affected`.
 To gate only on OS packages, filter the SBOM first, for example with
 `jq '.components |= map(select(.purl // "" | startswith("pkg:rpm/")))'`.
 
@@ -369,6 +413,27 @@ On Rocky Linux, with `pkg:rpm/almalinux` or `pkg:rpm/redhat` on the others:
 rpm -qa --qf 'pkg:rpm/rocky/%{NAME}@%{VERSION}-%{RELEASE}?epoch=%{EPOCHNUM}&upstream=%{SOURCERPM}&modularitylabel=%{MODULARITYLABEL}\n' > list.txt
 ```
 
+### The release a purl states
+
+Syft and Trivy write the release of the scanned system on every purl
+(`distro=debian-12.0`, `distro=redhat-9.6`, `distro=3.20.10`). amivuln compares
+it with the release the package would be judged as, which is `--distro` or,
+without it, the host's:
+
+- Another distribution or release is refused, for a list or an SBOM as a whole
+  (exit 64) and for a purl given as a target as unresolved (exit 3). The major
+  release is compared on Debian, Fedora, RHEL, Rocky Linux and AlmaLinux, with
+  the minor too on RHEL 10 and later when `--distro` names one; major and minor
+  on Ubuntu, Alpine and openSUSE Leap. Arch Linux, Gentoo and openSUSE
+  Tumbleweed are rolling. Codenames (`bookworm`, `jammy`) are read.
+- A value that names no release to compare with (`distro=debian`, which Syft
+  writes on Debian testing and unstable, `forky/sid`, `fedora-rawhide`) is
+  judged as asked and listed as an `unresolved` entry (exit 3), because nothing
+  confirms the release.
+- A purl without the qualifier states nothing, and is judged as asked. So are
+  `name@version` lines and the documents amivuln itself writes: pass the
+  `--distro` of the system they come from.
+
 ## Resilient networks
 
 Sources can have mirrors. A source that fails on its primary endpoint is asked
@@ -380,6 +445,26 @@ circuit breaker and is skipped until the cooldown ends (`cooldown`, 30 s by
 default), when a single request tries it again, so a dead mirror does not stall
 the scan. A slow host can be slowed down deliberately with `min_interval`, which
 spaces requests to the same host (for example `"100ms"`).
+
+`[general] timeout` (default `10s`) limits each request, and how long
+connecting takes. The OSV query (`/v1/querybatch`) waits at least 45 s for its
+answer, because OSV works up to about 20 s on one source package: Ubuntu's
+`linux` takes about that long. A longer `timeout` applies to the query too; a
+shorter one does not shorten that wait. A query that gets no answer in time is
+repeated once at most (not at all with `retries = 0`), and the questions that
+check how complete the answers are get asked of the cache alone. The advisories
+named by the answers that did come are still fetched. Where an answer is
+missing, the cache or the offline database stands in, and without them the
+source is incomplete. OSV queries have a circuit breaker of their own, so
+failing queries never keep an advisory from being fetched. With the defaults, an
+endpoint that connects and stays silent is given up on after about 90 s, and one
+that does not connect after about 30 s.
+||||||| 813e089
+circuit breaker and is skipped for the remainder of a run (`cooldown`, 30 s by
+default), so a dead mirror does not stall the scan. A slow host can be slowed
+down deliberately with `min_interval`, which spaces requests to the same host
+(for example `"100ms"`).
+
 
 The fallback order is: primary endpoint, then mirrors, then the cache, then
 the installed offline database (see the offline database section), then failure. `sources` in
@@ -424,6 +509,11 @@ Once installed, a run with `--offline` answers from it and reports those
 sources as `stale`, so an air-gapped host produces the same report shapes with
 exit codes that still respect `--fail-on`. `amivuln db verify` exits 65 when
 an archive is tampered; a regressive `db pull` also exits 65.
+
+Neither the cache keys nor the database hold the credentials or the query of a
+source URL. Versions up to 1.3.1 wrote them there: build such a database again
+with a newer version, and replace the secrets of any that was handed on.
+`amivuln cache clear` removes them from the cache.
 
 Signing is deliberately not built in: generate the project key with the
 `minisign` tool and sign outside amivuln
@@ -532,7 +622,9 @@ against the NVD 2.0 API by CPE name. The CPE mapping table is curated
 (`nginx` maps to `f5:nginx`, `curl` to `haxx:curl`); a product the table does
 not cover is skipped. The source is optional (`sources.nvd.required = false`
 by default), so a failure does not make the result incomplete. The optional
-API key raises the rate limit from 5 to 50 requests per 30 seconds.
+API key raises the rate limit from 5 to 50 requests per 30 seconds. It is sent
+to `services.nvd.nist.gov` alone: when `url` names another address, a mirror
+included, the key is not sent, and a `--flatpak` run says so.
 
 ```toml
 [sources.nvd]
