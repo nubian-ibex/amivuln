@@ -31,6 +31,12 @@ criteria = "safe-to-deploy"
 delta = "0.42.0 -> 0.43.0"
 notes = "Reviewed the whole delta (79 lines added, 71 removed). The unsafe changes copy the CStr column metadata into owned CStrings and make the null statement an Option instead of a pointer check. An empty SQL string now returns Error::Empty. No new imports, no I/O, no build script change."
 
+[[audits.sha2]]
+who = "amivuln contributors"
+criteria = "safe-to-deploy"
+delta = "0.11.1 -> 0.11.3"
+notes = "Diff of 0.11.1 to 0.11.3 (0.11.2 was yanked): performance refactors of the compression backends (soft, x86 avx2, riscv-zknh, aarch64), fixes for big-endian and 32-bit RISC-V targets, and volatile reads of the constant round-key tables. No new dependencies, no I/O, no process spawning; the unsafe blocks are the SIMD loads already present plus read_volatile on a bounds-asserted table. REVIEWED: the full vendored diff, CHANGELOG and Cargo.toml."
+
 [[trusted.aho-corasick]]
 criteria = "safe-to-deploy"
 user-id = 189 # Andrew Gallant (BurntSushi)
@@ -454,21 +460,21 @@ notes = "trusted by mozilla and bytecode-alliance"
 criteria = "safe-to-run"
 user-id = 82692 # Dmitry Dygalo (Stranger6667)
 start = "2020-03-29"
-end = "2027-11-24"
+end = "2027-12-05"
 notes = "test-only dependency; publisher trusted by decision of the maintainer"
 
 [[trusted.jsonschema-regex]]
 criteria = "safe-to-run"
 user-id = 82692 # Dmitry Dygalo (Stranger6667)
 start = "2026-07-02"
-end = "2027-11-24"
+end = "2027-12-05"
 notes = "test-only dependency; publisher trusted by decision of the maintainer"
 
 [[trusted.jsonschema-value]]
 criteria = "safe-to-run"
 user-id = 82692 # Dmitry Dygalo (Stranger6667)
 start = "2026-07-22"
-end = "2027-11-24"
+end = "2027-12-05"
 notes = "test-only dependency; publisher trusted by decision of the maintainer"
 
 [[trusted.lazy_static]]
@@ -629,7 +635,7 @@ notes = "trusted by mozilla and bytecode-alliance"
 criteria = "safe-to-run"
 user-id = 82692 # Dmitry Dygalo (Stranger6667)
 start = "2024-09-29"
-end = "2027-11-24"
+end = "2027-12-05"
 notes = "test-only dependency; publisher trusted by decision of the maintainer"
 
 [[trusted.regex]]
