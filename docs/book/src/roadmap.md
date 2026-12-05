@@ -142,12 +142,12 @@ above so that it sees the final code. All of it is still open:
 - the public benchmark run against more targets, with a ground truth that does
   not share its source with the tools, and with cve-bin-tool measured. More
   targets are done: the comparison now covers four container images and one
-  whole host against Trivy, Grype and OSV-Scanner on the same bits (see
-  `bench/README.md`, 2026-12-05), and the one-target comparison is refreshed
-  against the current versions. cve-bin-tool is still unmeasured (its NVD
-  feeds did not work here), and Vuls and OpenSCAP were not run: Vuls needs
-  its own vulnerability databases fetched separately, and OpenSCAP evaluates
-  hardening rules, not which CVEs affect which package;
+  whole host against Trivy, Grype and OSV-Scanner on the same bits, the one
+  target is refreshed against the current versions, and Vuls ran on the
+  Debian machine with the tracker's own data as its database (all in
+  `bench/README.md`, 2026-12-05). cve-bin-tool is still unmeasured (its NVD
+  feeds did not work here), and OpenSCAP cannot evaluate Red Hat's CVE OVAL
+  offline against a container rootfs (documented in the same file);
 - OpenSSF Scorecard of 8.5 or more (7.8 on 2026-11-25). Without a second
   person it is reachable by about February 2027: the Maintained check starts
   scoring once the repository is 90 days old. Vulnerabilities and
