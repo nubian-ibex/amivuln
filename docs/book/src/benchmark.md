@@ -122,3 +122,45 @@ above).
 
 A comparison of one target against Grype, Trivy and cve-bin-tool, with a
 hand-built ground truth, is in `bench/README.md` in the repository.
+
+## Compared with the other scanners
+
+The comparison of 2026-12-05 (`bench/README.md` in the repository) runs
+amivuln against Trivy 0.77.0, Grype 0.122.1 and OSV-Scanner 2.7.1 on the
+same bits, OS packages only, unique CVE ids:
+
+| Case | amivuln | Trivy | Grype | OSV-Scanner |
+| --- | --- | --- | --- | --- |
+| glibc 2.36-9, Debian 12.0 (one target) | 50 | 50 | 50 | - |
+| Rocky Linux 9.3 (image) | 718 | 353 (+0/−365) | 748 (+44/−14) | 232 advisories |
+| Debian 12 (image) | 110 | 109 (+0/−1) | 108 (+0/−2) | 110 (+0/−0) |
+| Debian 13 (image) | 94 | 92 (+0/−2) | 92 (+0/−2) | 94 (+0/−0) |
+| Ubuntu 24.04 (image) | 52 | 33 (+6/−25) | 44 (+0/−8) | 46 (+0/−6) |
+| Ubuntu 26.10 (whole host) | 4011 | 2799 (+0/−1212) | - | - |
+
+`+x/−y`: x CVEs the tool reports and amivuln does not, y CVEs amivuln
+reports and the tool does not. Three findings shape the rest:
+
+- On Debian and Ubuntu, OSV-Scanner reads the same OSV data amivuln does and
+  matches it exactly where the distributions' data is complete. What Trivy
+  and Grype miss are the CVEs the distribution says affect a package with no
+  fix released yet (Debian 12: CVE-2025-8941 and CVE-2023-45853; the Ubuntu
+  host: 1179 of the 1212): an advisory-only scanner has nothing to report
+  while no fix exists.
+- On Rocky Linux 9.3, 365 of amivuln's 718 CVEs are on Red Hat's list of
+  what it has not fixed and does not intend to fix (ADR-0014): no erratum,
+  so no advisory, so nothing for Trivy to see. Grype reports 44 CVEs none of
+  which Red Hat's own data lists for these packages.
+- Vuls 0.43.0 (with the Debian tracker as its database) on the Debian 13
+  machine reports 3084 CVEs to amivuln's 3319: 278 of its misses are kernel
+  CVEs on the older image the machine still has installed beside the fixed
+  one it runs (Vuls judges the running kernel, amivuln judges every
+  installed one), 27 are open CVEs with no fix version yet, and 66 of its
+  70 extras are the tracker's `TEMP-*` placeholders, not CVE ids.
+
+OpenSCAP cannot evaluate Red Hat's CVE OVAL offline against a container
+rootfs (four variants tried, every definition read as unaffected); its
+supported path, `oscap-podman` on a real RHEL machine, evaluates the same
+errata file amivuln reads. cve-bin-tool needs the NVD feed and none of its
+mirrors worked here. The full numbers, the tool versions, the ground truth
+rules and the raw outputs are in `bench/README.md`.
