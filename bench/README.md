@@ -74,3 +74,76 @@ Machine: Fedora 44, 24 cores, warm databases and caches, network available.
 - Do not tune one tool's flags without giving the others the same attention.
 - Keep the raw output of a run (`OUT/*.json`) with the published numbers so
   anyone can recount.
+
+## Result (2026-12-05, one target, refreshed)
+
+Target: glibc 2.36-9 on Debian 12.0 (`libc6`, `libc-bin`), the same truth of
+2026-11-12. Tool versions of the day: amivuln 1.4.0, Grype 0.122.1 (database schema
+v6.1.10, built 2026-12-05), Trivy 0.77.0. All three now report the same set
+on this target: 50 CVEs for the `libc6` binaries, the 46 of the truth plus
+four glibc CVEs published after the truth was written (CVE-2026-121757,
+CVE-2026-121758, CVE-2026-124024, CVE-2026-126765), which all three report.
+Median of five runs, export of the container included: amivuln 0.69 s,
+Grype 2.34 s, Trivy 0.18 s. cve-bin-tool stays unmeasured: it needs the NVD
+feed and none of its mirrors worked here in 2026-11 (see the run of
+2026-11-12 below).
+
+## Result (2026-12-05, whole containers)
+
+The same image bits (digests pinned) through every tool, OS packages only,
+unique CVE ids, against amivuln's answer as the reference of the
+distribution's own data (the tools: Trivy 0.77.0, Grype 0.122.1,
+OSV-Scanner 2.7.1; Rocky Linux by digest `d644d203`, Debian 12 by
+`bcaa875e`, Debian 13 by `1c2fd309`, Ubuntu 24.04 by `b7521181`):
+
+| Image | amivuln | Trivy | Grype | OSV-Scanner |
+| --- | --- | --- | --- | --- |
+| Rocky Linux 9.3 | 718 CVEs (1.4 s) | 353 (+0/−365) 1.9 s | 748 (+44/−14) 5.3 s | 232 advisory findings, no CVE aliases |
+| Debian 12 | 110 (0.8 s) | 109 (+0/−1) 1.5 s | 108 (+0/−2) 3.5 s | 110 (+0/−0) 5.7 s |
+| Debian 13 | 94 (0.9 s) | 92 (+0/−2) 1.7 s | 92 (+0/−2) 3.7 s | 94 (+0/−0) 2.8 s |
+| Ubuntu 24.04 | 52 (0.5 s) | 33 (+6/−25) 1.9 s | 44 (+0/−8) 2.7 s | 46 (+0/−6) 2.6 s |
+
+`+x/−y` beside a tool: x CVEs it reports and amivuln does not, y CVEs amivuln
+reports and it does not. Trivy's `TEMP-*` placeholders (CVEs without a number
+in the NVD yet) are not counted: they are not CVE ids.
+
+- On Debian and Ubuntu the tools differ by a handful of CVEs, and the
+  direction is the same everywhere: what amivuln has and they do not are
+  CVEs the distribution says affect the package with no fix released yet
+  (Debian 12: CVE-2025-8941, CVE-2023-45853; Ubuntu 24.04: 25 for Trivy, 8
+  for Grype, all `affected` with `fixed_in: null`). A tool that only speaks
+  advisories cannot say that.
+- Trivy's extra CVEs on Ubuntu (6, for example CVE-2026-102010) are CVEs the
+  NVD knows and Ubuntu's own data does not list for these packages: the
+  release's rule "the distribution's data decides" leaves them out, and so
+  do Grype and OSV-Scanner.
+- On Rocky Linux 9.3 the gap is structural. 365 of amivuln's 718 CVEs are on
+  the list of CVEs Red Hat says it has not fixed and does not intend to fix
+  (ADR-0014); they have no erratum, so Trivy (353 CVEs) cannot see them.
+  Grype sees 748: 704 with amivuln, 44 CVEs only Grype reports, none of
+  which Red Hat's own data lists for these packages (for example
+  CVE-2021-32256, CVE-2023-27043), and it misses 14 amivuln has.
+  OSV-Scanner reports the Rocky advisories (RLSA) without CVE aliases, so a
+  CVE-level comparison is not possible from its output; on the same run it
+  also once returned no advisories at all without an error (the number here
+  is of a retry).
+- The Debian and Ubuntu rows match OSV-Scanner exactly (110/110, 94/94):
+  it reads the same OSV data amivuln does.
+
+Times are one pass on a warm database, `podman export` included for amivuln.
+The raw outputs of this run are kept with the numbers when the release is
+published.
+
+## Result (2026-12-05, a whole host)
+
+The Ubuntu 26.10 test machine, its root file system through Trivy 0.77.0
+(`rootfs /`, database of the day) against amivuln 1.4.0 (`--all`, the run of
+2026-12-04 kept in the release validation): amivuln reports 4011 distinct
+CVEs on the machine's packages, Trivy 2799. Trivy reports nothing amivuln
+does not (0 extra); it does not report 1212 of amivuln's CVEs, of which 1179
+are CVEs Ubuntu says affect the machine with no fix released yet
+(`fixed_in` null) and 33 have a fix in a version the machine does not have.
+The Vuls and OpenSCAP comparisons were not run: Vuls needs its own
+vulnerability databases fetched separately (go-cve-dictionary and friends),
+and OpenSCAP evaluates the hardening rules of a SCAP profile, not which
+CVEs affect which package, from the same errata data amivuln reads.
