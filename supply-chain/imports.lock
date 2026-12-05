@@ -380,22 +380,22 @@ when = "2026-11-24"
 trusted-publisher = "github:BurntSushi/jiff"
 
 [[publisher.jsonschema]]
-version = "0.62.0"
-when = "2026-11-21"
+version = "0.64.0"
+when = "2026-12-01"
 user-id = 82692
 user-login = "Stranger6667"
 user-name = "Dmitry Dygalo"
 
 [[publisher.jsonschema-regex]]
-version = "0.62.0"
-when = "2026-11-21"
+version = "0.64.1"
+when = "2026-12-02"
 user-id = 82692
 user-login = "Stranger6667"
 user-name = "Dmitry Dygalo"
 
 [[publisher.jsonschema-value]]
-version = "0.62.0"
-when = "2026-11-21"
+version = "0.64.1"
+when = "2026-12-02"
 user-id = 82692
 user-login = "Stranger6667"
 user-name = "Dmitry Dygalo"
@@ -532,8 +532,8 @@ user-login = "dtolnay"
 user-name = "David Tolnay"
 
 [[publisher.referencing]]
-version = "0.62.0"
-when = "2026-11-21"
+version = "0.64.1"
+when = "2026-12-02"
 user-id = 82692
 user-login = "Stranger6667"
 user-name = "Dmitry Dygalo"
@@ -763,8 +763,8 @@ user-login = "Darksonn"
 user-name = "Alice Ryhl"
 
 [[publisher.toml]]
-version = "1.2.2+spec-1.1.0"
-when = "2026-11-21"
+version = "1.2.3+spec-1.1.0"
+when = "2026-11-25"
 user-id = 6743
 user-login = "epage"
 user-name = "Ed Page"
@@ -777,8 +777,8 @@ user-login = "epage"
 user-name = "Ed Page"
 
 [[publisher.toml_parser]]
-version = "1.1.6+spec-1.1.0"
-when = "2026-11-21"
+version = "1.1.7+spec-1.1.0"
+when = "2026-11-25"
 user-id = 6743
 user-login = "epage"
 user-name = "Ed Page"
