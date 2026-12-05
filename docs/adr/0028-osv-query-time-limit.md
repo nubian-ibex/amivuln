@@ -1,6 +1,6 @@
 # ADR-0028: An OSV query waits longer than other requests
 
-- Status: Proposed
+- Status: Accepted (2026-12-05), amended the same day (a timed-out query fails alone, not on the circuit)
 - Date: 2026-11-28
 
 ## Context

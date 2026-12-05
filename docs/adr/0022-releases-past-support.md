@@ -1,6 +1,6 @@
 # ADR-0022: A release past its support is never complete
 
-- Status: Proposed
+- Status: Accepted (2026-12-05)
 - Date: 2026-11-28
 
 ## Context

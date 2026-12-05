@@ -1,6 +1,6 @@
 # ADR-0030: The release a purl states is compared, never ignored
 
-- Status: Proposed
+- Status: Accepted (2026-12-05)
 - Date: 2026-11-28
 
 ## Context

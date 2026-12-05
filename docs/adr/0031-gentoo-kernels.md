@@ -1,6 +1,6 @@
 # ADR-0031: A Gentoo kernel is never judged by the GLSAs
 
-- Status: Proposed
+- Status: Accepted (2026-12-05)
 - Date: 2026-11-28
 - Amends: ADR-0015
 
