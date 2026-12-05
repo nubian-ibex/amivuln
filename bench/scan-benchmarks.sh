@@ -62,14 +62,15 @@ bench() {
     read -r t f r <<EOF
 $(counts "$W/run.json" "$W/cache-$c")
 EOF
-    echo -e "$HOSTL\t$label\t$c\t$ms\t$t\t$f\t$r\t$(cat "$W/rss")" >>"$OUT"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$HOSTL" "$label" "$c" "$ms" "$t" "$f" "$r" "$(cat "$W/rss")" >>"$OUT"
     [ "$code" = 0 ] || echo "  $c exit=$code: $(head -c 140 "$W/err")" >&2
     start=$(now); amivuln "$@"
     ms=$((($(now) - start) / 1000000))
     read -r t f r <<EOF
 $(counts "$W/run.json" "$W/cache-$c")
 EOF
-    echo -e "$HOSTL\t$label\t$c-warm\t$ms\t$t\t$f\t$r\t$(cat "$W/rss")" >>"$OUT"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$HOSTL" "$label" "$c-warm" "$ms" "$t" "$f" "$r" "$(cat "$W/rss")" >>"$OUT"
+    rm -rf "$W/cache-$c"
 }
 
 # The machine cases: skipped on the Flatcar (its host scan is refused).
