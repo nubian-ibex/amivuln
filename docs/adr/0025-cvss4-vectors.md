@@ -1,6 +1,6 @@
 # ADR-0025: CVSS 4.0 vectors rate what nothing else rates
 
-- Status: Proposed
+- Status: Accepted (2026-12-05)
 - Date: 2026-11-28
 
 ## Context

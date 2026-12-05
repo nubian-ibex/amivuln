@@ -1,6 +1,6 @@
 # ADR-0024: Rocky Linux 10 is a lower bound, AlmaLinux 10 is never complete
 
-- Status: Proposed
+- Status: Accepted (2026-12-05)
 - Date: 2026-11-28
 - Amends: ADR-0014, ADR-0018
 
