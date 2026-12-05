@@ -1,65 +1,82 @@
 # Benchmarks
 
-Wall-clock times of 1.3.0, measured on 2026-11-27 and 2026-11-28. One run per
-case: treat them as orders of magnitude, not lab numbers. **Cold** starts with
-an empty cache, **warm** repeats the same scan immediately after. `docs` is
-the number of HTTP documents (queries and advisories) the run downloaded,
-read from the cache afterwards; `RSS` is the peak resident memory of the
-process, read from `/usr/bin/time` where it exists.
+Wall-clock times of 1.4.0, measured on 2026-12-04 and 2026-12-05 with the
+released static binary. One run per case: treat them as orders of magnitude,
+not lab numbers. **Cold** starts with an empty cache, **warm** repeats the
+same scan immediately after. `RSS` is the peak resident memory of the
+process, read from `/usr/bin/time`. The script is `bench/scan-benchmarks.sh`
+in the repository; it ran on the machines below.
 
 The machines: the development workstation (Fedora 45, many cores, NVMe) and
-VirtualBox VMs with 4 vCPUs and 4 to 6 GB of RAM: EndeavourOS (KDE), Ubuntu
-26.10 (KDE), Debian 13 (GNOME), Fedora 45 (KDE) and openSUSE Leap 16.1
-(XFCE). Flatcar (2 vCPUs) runs the container matrix below. The script is
-`bench/scan-benchmarks.sh` in the repository.
+VirtualBox VMs with 4 vCPUs and 4 to 6 GB of RAM: Ubuntu 26.10 (KDE), Debian
+13 (GNOME), Fedora 45 (KDE) and openSUSE Leap 16.1 (XFCE). Flatcar (2 vCPUs)
+runs the container matrix below.
 
 ## A whole host
 
-| Host | Packages | Findings | Docs | Cold | Warm | Offline | RSS |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| EndeavourOS (Arch family) | 936 | 0 | 6 | 2.8 s | 0.13 s | 0.16 s | - |
-| Fedora 45 VM | 2234 | 10 | 2 | 3.6 s | 1.0 s | 0.9 s | 48 MB |
-| Ubuntu 26.10 | 2127 | 15768 | 3338 | 178 s | 4.0 s | 0.17 s | 34 MB |
-| Debian 13 | 2275 | 8232 | 3326 | 230 s | 0.5 s | 0.23 s | - |
-| openSUSE Leap 16.1 | 1795 | 3588 | 1114 | 61 s | 1.0 s | 1.0 s | 30 MB |
-| Dev workstation | 2675 | 40 | 4 | 8.9 s | 1.2 s | 1.0 s | 88 MB |
+| Host | Packages | Findings | Cold | Warm | Offline | RSS |
+| --- | --- | --- | --- | --- | --- | --- |
+| Ubuntu 26.10 | 2129 | 45768 | 742 s¹ | 22 s | 15 s² | 73 MB |
+| Debian 13 | 2300 | 14456 | 298 s | 0.7 s | <1 s² | - |
+| Fedora 45 VM | 2247 | 256 | 5.0 s | 1.0 s | 0.8 s | 51 MB |
+| openSUSE Leap 16.1 | 1821 | 9226 | 43 s | 1.1 s | 1.0 s | 30 MB |
+| Dev workstation | 2675 | 270 | 4.6 s | 1.3 s | 0.9 s³ | 87 MB |
+
+¹ The Ubuntu cold run exits 2 on 1.4.0: one OSV page of the kernel's answer
+timed out and the circuit of queries refused the rest, 45544 of 45768
+findings. The fix (a timed-out query fails alone, not on the circuit) is on
+`main` after 1.4.0; with it the same machine reads complete.
+² From the 1.3.1 → 1.4.0 pair with a shared cache: the offline run stands in
+for the whole scan from the cache alone. On this machine the first run that
+built the cache took 8 to 12 minutes over the day, of which the OSV kernel
+pages and the advisory downloads are most.
+³ The dev workstation's offline database was built by an earlier version, so
+its offline runs read incomplete (ADR-0026): a rebuilt database reads
+complete.
 
 - The Ubuntu and Debian cold runs are dominated by the advisory downloads
-  (around 3300 documents each): the known gap of the first run.
-- A warm scan of a real host is a second or less everywhere but the two
-  desktops with the longest advisory lists, which are bounded by parsing,
-  not network.
-- On Calculate Linux, a Gentoo derivative, the run is refused (exit 64): its
-  Portage tree carries no GLSA advisories to read.
+  (around 5300 documents on Ubuntu): the known gap of the first run.
+- A warm scan of a real host is 22 s or less everywhere, and the desktops
+  with the longest advisory lists are bounded by parsing, not network.
+- The findings grew against the 1.3.0 numbers measured a week before (the
+  Ubuntu kernel went from 15768 to 45768) from the sources added on the way:
+  the 45 s OSV query wait, Debian's urgency by source package, the module
+  streams of openSUSE matched by build id and CVSS 4 severities.
 
 ## One target at a time (cold / warm, seconds)
 
-| Case | EndeavourOS | Ubuntu 26.10 | Debian 13 | Fedora 45 VM | Leap 16.1 | Dev workstation |
-| --- | --- | --- | --- | --- | --- | --- |
-| `--kernel` | 2.3 / 0.18 | 52 / 2.9 | 29 / 0.24 | 2.2 / 0.27 | 36 / 0.17 | 6.3 / 0.38 |
-| `openssl` (a package) | 2.4 / 0.05 | 3.8 / 0.05 | 3.9 / 0.05 | 2.3 / 0.22 | 1.7 / 0.02 | 6.6 / 0.34 |
-| `/usr/bin/bash` (a path) | 1.7 / 0.05 | 4.4 / 0.08 | 3.5 / 0.10 | 2.2 / 0.21 | 2.8 / 0.04 | 6.1 / 0.33 |
-| `pending` | 2.9 / 0.06 | 174 / 4.6 | 226 / 0.39 | 3.0 / 1.0 | 52 / 0.94 | 3.6 / 1.5 |
-| `services` | 6.7 / 3.4 | 20 / 4.6 | 23 / 5.0 | 4.2 / 2.3 | 9.0 / 1.0 | 3.7 / 1.7 |
+| Case | Ubuntu 26.10 | Debian 13 | Fedora 45 VM | Leap 16.1 | Dev workstation |
+| --- | --- | --- | --- | --- | --- |
+| `--kernel` | 487 / 28 | 112 / 0.4 | 2.2 / 0.2 | 11.3 / 0.2 | 7.3 / 0.5 |
+| `openssl` (a package) | 4.4 / 0.05 | 3.3 / 0.1 | 2.3 / 0.2 | 4.8 / 0.02 | 6.9 / 0.4 |
+| `/usr/bin/bash` (a path) | 6.7 / 0.1 | 2.5 / 0.1 | 4.9 / 0.2 | 2.0 / 0.05 | 2.1 / 0.4 |
+| `pending` | 549 / 23 | 312 / 0.6 | 7.7 / 1.0 | 54.2 / 0.9 | 7.7 / 1.3 |
+| `services` | 29 / 3.9 | 16.6 / 5.3 | 7.6 / 1.7 | 7.5 / 1.3 | 4.6 / 1.7 |
 
-The kernel of the Ubuntu desktop has 635 open CVEs, Debian's 338, Leap's
-2819: a single kernel target downloads their advisories. One package costs
-about the start-up of the process (one OSV query); the cold part is the
-first fetch of the sources' metadata.
+A single kernel target downloads its advisories (2543 documents for the
+Ubuntu desktop kernel, 2819 open CVEs on Leap), and each OSV page of the
+Ubuntu kernel's answer can take tens of seconds, so the cold kernel and
+`pending` runs there are the two pathological cases of the set: 8 and 9
+minutes. One package costs about the start-up of the process and the first
+fetch of the sources' metadata.
 
-## Output formats (the same warm host scan)
+## Output formats (the same host scan)
 
-With a warm cache every format lands between 1.0 s and 1.3 s on the dev
-workstation, 0.5 s and 1.0 s on Debian 13, and 4.6 s and 6.7 s on the Ubuntu
-desktop, CycloneDX the heaviest (227 MB RSS there, 121 MB for OpenVEX).
-Without a cache the format runs are full rescans and cost what a cold scan
-costs.
+With a warm cache every format lands within about a second of the JSON scan
+on every machine but the Ubuntu desktop, whose 45768 findings take 14 s to
+23 s to read: on the dev workstation between 1.3 s and 1.4 s, on Debian 13
+between 0.6 s and 1.1 s, on Leap 16.1 between 0.9 s and 1.3 s, on Fedora 45
+between 0.9 s and 1.7 s. Cold, the format runs are full rescans and cost
+what a cold scan costs. CycloneDX is the heaviest reader: 610 MB RSS on the
+Ubuntu desktop, 142 MB on the Leap VM, 87 MB on the dev workstation (121 MB
+for OpenVEX there).
 
 ## Containers
 
 Scanning a container exports its root file system first, and that export
 dominates: the warm cache does not make it smaller. Measured on the dev
-workstation, cold / warm:
+workstation with 1.3.0, cold / warm (the export dominates and these numbers
+do not change with the version):
 
 | Image (5.5 G) | Podman, direct | Docker, from a runner |
 | --- | --- | --- |
@@ -80,17 +97,26 @@ Leap 15.6 in 4.1 s and Alpine 3.22 in 2.1 s. Every image's findings matched
 the dev workstation's exactly, and a CentOS Stream 9 image is refused
 (exit 64) because amivuln does not read CentOS Stream.
 
+With 1.4.0 the same Flatcar VM read the matrix of 29 images (2026-12-04,
+released binaries of 1.3.1 and 1.4.0 against the same images): the findings
+of every supported distribution matched 1.3.1's exactly. Five images turned
+from a complete answer into an honest incomplete one (Alpine 3.20, Debian
+11, Ubuntu 20.04, Leap 15.6 and Fedora 43: releases past their support,
+ADR-0022), AlmaLinux 10 reads with 83 findings and says it is incomplete
+because its errata omit binary packages, and Rocky Linux 10, refused by
+1.3.1, reads with 71 findings. A CentOS Stream 9 image is still refused.
+
 ## Tested distributions
 
 The releases above are the ones the numbers were measured on. Across this
 and earlier runs the tool was compared with the distribution's own data on:
-Fedora 44 and 45 (workstation and VM, KDE), EndeavourOS (Arch-based, KDE),
-Ubuntu 26.10 (KDE) and 24.04, Debian 13.8 (GNOME) and 12, openSUSE Leap 16.1
-(XFCE) and 15.6, Alpine 3.18 to 3.22, Rocky Linux 8 and 9.3, AlmaLinux 8 and
-9.3, Red Hat UBI 8, 9 and 10, CentOS Stream 9 (refused), Gentoo derivatives
-(Calculate Linux and Argent, both refused: their Portage trees carry no GLSA
-advisories) and Flatcar (no package database;
-its containers are read through the runner above).
+Fedora 45 (workstation and VM, KDE) and 44, Ubuntu 26.10 (KDE) and 24.04,
+Debian 13.8 (GNOME) and 12, openSUSE Leap 16.1 (XFCE) and 15.6, Alpine 3.18
+to 3.24, Rocky Linux 8, 9.3 and 10, AlmaLinux 8, 9.3 and 10, Red Hat UBI 8,
+9 and 10, CentOS Stream 9 (refused), Gentoo derivatives (Calculate Linux
+and Argent, both refused: their Portage trees carry no GLSA advisories) and
+Flatcar (no package database; its containers are read through the runner
+above).
 
 ## Accuracy
 
