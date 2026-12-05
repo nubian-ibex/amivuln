@@ -49,10 +49,15 @@ Option 4.
 - Connecting is still limited by `general.timeout`, so an unreachable endpoint
   is given up on as fast as before.
 - A query that connects and gets no answer in time is repeated at most once
-  (`network.retries = 0`: not at all). It then counts as one failed call, like
-  any other.
+  (`network.retries = 0`: not at all). It then fails alone: it does not count as
+  a failed call on the circuit of queries. Amended on 2026-12-04 after a real
+  Ubuntu run: one slow page late in the kernel's answer opened the circuit, and
+  every query after it was refused, losing most of the kernel's coverage for
+  latency the server could answer the next minute. A timeout on one query is not
+  evidence the endpoint is down; connect failures still count as failures.
 - OSV queries have a circuit of their own on their endpoint. Queries that fail
-  never get another request refused, and the reverse.
+  for a reason other than a timeout never get another request refused, and the
+  reverse.
 - A batch that got no answer is not sent again query by query. Once that leaves
   an answer the cache and offline database cannot stand in for, no other query
   of the pass is sent. After any unanswered query, the coverage questions of the

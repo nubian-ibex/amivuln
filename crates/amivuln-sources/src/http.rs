@@ -440,8 +440,7 @@ impl HttpClient {
                     Ok((request, transport)) => (request, transport),
                     Err(e) => return Err(HttpError::Network(error_chain(&e))),
                 };
-            let sent = self.dispatch(transport, request).await;
-            match sent {
+            match self.dispatch(transport, request).await {
                 Ok(response) => {
                     let status = response.status();
                     let retry_after = if status == StatusCode::TOO_MANY_REQUESTS {
@@ -496,7 +495,7 @@ impl HttpClient {
                 Err(e) => {
                     let mut policy = policy;
                     // The server would work as long again on the same query.
-                    if query && e.is_timeout() && !e.is_connect() {
+                    if slow_query(query, &e) {
                         policy.retries = policy.retries.min(1);
                     }
                     match policy.next(attempt, None, jitter(url.as_str(), attempt + 1)) {
@@ -505,7 +504,9 @@ impl HttpClient {
                             attempt += 1;
                         }
                         Next::GiveUp => {
-                            self.record(&endpoint, false);
+                            if !slow_query(query, &e) {
+                                self.record(&endpoint, false);
+                            }
                             return Err(map_error(e));
                         }
                     }
@@ -671,6 +672,13 @@ fn jitter(url: &str, salt: u32) -> u64 {
     hasher.write(url.as_bytes());
     hasher.write(&salt.to_le_bytes());
     hasher.finish() % 1001
+}
+
+/// A query timing out (the server is slow, not down: connect failures are
+/// not timeouts) is retried once and does not trip the circuit of queries;
+/// that query fails alone (ADR-0028, amended after the Ubuntu kernel case).
+fn slow_query(query: bool, e: &reqwest::Error) -> bool {
+    query && e.is_timeout() && !e.is_connect()
 }
 
 fn map_error(e: reqwest::Error) -> HttpError {
@@ -1190,10 +1198,19 @@ mod resilience_tests {
         }
     }
 
-    /// Even enough unanswered queries to open a circuit refuse queries alone.
+    /// Even enough failing queries (5xx, not timeouts: latency does not open
+    /// the circuit of queries) refuse queries alone.
     #[tokio::test]
     async fn queries_that_keep_going_unanswered_are_refused_and_nothing_else() {
-        let server = silent_to_queries(200).await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
         let mut config = short_queries();
         config.retry.retries = 0;
         let threshold = config.breaker.threshold;
@@ -1201,7 +1218,7 @@ mod resilience_tests {
         let url = format!("{}/x", server.uri());
         for _ in 0..threshold {
             let r = client.post_query(&url, "{}").await;
-            assert_eq!(r, Err(HttpError::Timeout));
+            assert_eq!(r, Err(HttpError::Server(503)));
         }
         let r = client.post_query(&url, "{}").await;
         assert!(matches!(r, Err(HttpError::CircuitOpen(_))), "{r:?}");
@@ -1245,6 +1262,39 @@ mod resilience_tests {
             .post_query(&format!("{}/x", server.uri()), "{}")
             .await;
         assert_eq!(r, Err(HttpError::Server(503)));
+    }
+
+    /// A query that times out fails alone: the circuit of queries does not
+    /// open over latency, so the remaining queries of the run still go out
+    /// (the Ubuntu kernel case, validated on a real machine on 2026-12-02).
+    #[tokio::test]
+    async fn a_timed_out_query_does_not_open_the_query_circuit() {
+        let server = MockServer::start().await;
+        // The kernel query hangs beyond the query timeout; every other
+        // query is answered.
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::body_string_contains("linux"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"results": [{"vulns": [{"id": "DEBIAN-CVE-2023-5363"}]}]}),
+            ))
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        let client = HttpClient::new(queries()).unwrap();
+        let url = format!("{}/v1/querybatch", server.uri());
+        assert!(client.post_query(&url, "{}").await.is_ok());
+        let r = client
+            .post_query(&url, r#"{"queries":[{"package":{"name":"linux"}}]}"#)
+            .await;
+        assert_eq!(r, Err(HttpError::Timeout));
+        // The third query still goes out: the circuit of queries is closed.
+        let r = client.post_query(&url, "{}").await;
+        assert!(r.is_ok(), "{r:?}");
     }
 
     /// The listener never speaks, so the TLS handshake never ends: the

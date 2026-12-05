@@ -78,6 +78,36 @@ notes of 1.0.0 to 1.2.5 say why. After 1.3.0, a container of an
 unsupported distribution is refused with the usage exit code (64) instead
 of reading as complete with no targets.
 
+1.3.1 followed on 2026-11-28 with one fix of 1.3.0: a container of a
+distribution amivuln does not read (CentOS Stream, for example) is refused
+with the usage exit code instead of reading as complete with no targets.
+Both 1.3.0 and 1.3.1 carry a credential defect the release notes describe
+(a configured URL's credentials reached `config show`, error messages and
+the offline database, and a request that carries a secret could follow a
+redirect to another host); 1.3.0 is yanked, and the notes of both say to
+rotate the secrets.
+
+1.4.0 followed on 2026-12-04, the first release from the consolidated
+reviewed wave. Rocky Linux 10 is read as a lower bound and AlmaLinux 10 as
+incomplete (its errata omit binary packages, so a vulnerable package can
+read as clean, ADR-0024). Releases past their support are reported
+incomplete by date, for every distribution (ADR-0022): Fedora 43, Debian
+11, Ubuntu 20.04, Alpine 3.20 and Leap 15.6 turned from complete answers
+into honest ones. An OSV query waits up to 45 s (ADR-0028), so the first
+scan of a desktop whose kernel carries the most advisories reads complete
+(45768 findings on the Ubuntu 26.10 test machine where 1.3.1 lost the
+kernel's answers). CVSS 4 vectors rate what nothing else rates (ADR-0025),
+Ubuntu's priority from the CVE record rates what no advisory rates
+(ADR-0026), and the summaries count unknown severity apart (ADR-0027). On
+RHEL the stream of a module fix is read from its build id (ADR-0023), and
+on openSUSE the kernel streams follow it, so the `kernel-default-optional`
+and `kernel-default-extra` packages of the Leap 16.1 test desktop report
+5638 findings 1.3.1 dropped. An input that was not checked never reads as
+complete (ADR-0029), a purl that names another release is compared and
+refused where it would answer with the wrong advisories (ADR-0030), a
+Gentoo kernel package is never judged by the GLSAs (ADR-0031), and a
+credential never leaves the origin it belongs to (ADR-0032).
+
 ## What 1.0 meant, and what is still open
 
 1.0 means the JSON output, the exit codes, the configuration keys and the
@@ -132,23 +162,29 @@ Found while testing and not fixed yet.
   dpkg and apk databases are, would drop the dependency.
 - A Rocky Linux package list is always incomplete, because it cannot name the
   source packages.
-- The fixes of one module stream are not told apart from another's. A package can
-  be reported as affected with the fix version of another stream (an AlmaLinux 8
-  image with an old `nodejs:20` showed 336 findings beside the 91 `dnf` lists),
-  and a CVE Red Hat does not list for its stream can read as patched because of
-  another stream's fix. Dropping those findings is not safe: Red Hat defers or
-  says nothing about most of them.
-- Rocky Linux and AlmaLinux 10 are not supported.
-- Only an Ubuntu interim release is judged past its support by date. Another
-  release that is past support, and for which OSV still holds old advisories, is
-  not marked incomplete.
-- CVSS 4 vectors are not read, and some distribution advisories state no
-  severity at all (openSUSE's among them), so those findings stay `unknown`.
-- The text summary counts `unknown` severity with the low ones, although the
-  JSON keeps them apart.
+- The fixes of one module stream are not told apart from another's on Rocky
+  Linux and AlmaLinux: the stream of a fix is read from its build id on RHEL
+  (ADR-0023), where the id is published, and by a heuristic there, so a
+  package can be reported as affected with the fix version of another stream,
+  and a CVE the rebuild does not list for its stream can read as patched
+  because of another stream's fix. Dropping those findings is not safe: the
+  rebuild defers or says nothing about most of them.
+- AlmaLinux 10 is never complete: its errata omit binary packages, so a
+  vulnerable package can read as clean (ADR-0024). Rocky Linux 10 reads as a
+  lower bound for the same reason on Red Hat's side.
+- A Gentoo kernel package is never judged by the GLSAs, so a Gentoo host or
+  image with a kernel in scope reports the source as failed and the result as
+  incomplete (ADR-0031), even when every other package is judged.
+- The list of release dates the support check reads is the one shipped with
+  the binary: a release that ends its support after this version was built
+  reads as incomplete only after the next release. `--offline` runs against a
+  cache built by an older version can also read incomplete (ADR-0026).
 - The first run on a host with many open advisories is slow, because each
-  advisory is downloaded once: over two minutes on an interim Ubuntu desktop,
-  and a few seconds afterwards.
+  advisory is downloaded once and an OSV query may wait 45 s (ADR-0028): over
+  eight minutes on an interim Ubuntu desktop, and seconds afterwards. On that
+  desktop `pending` is the worst case: its queries include every kernel
+  source package (a dozen flavors of `linux`), whose answers can each take
+  tens of seconds, and a cold `pending` took about 9 minutes on 1.4.0.
 
 ## After 1.0 (1.x), in rough order
 
