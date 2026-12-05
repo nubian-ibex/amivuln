@@ -1,6 +1,6 @@
 # ADR-0033: A kernel the data cannot judge is not read as clean
 
-- Status: Proposed
+- Status: Accepted (2026-12-05)
 - Date: 2026-11-28
 - Amends: ADR-0015
 - Related: ADR-0031 (Gentoo kernels)

@@ -1,6 +1,6 @@
 # ADR-0032: A credential never leaves the origin it belongs to
 
-- Status: Proposed
+- Status: Accepted (2026-12-05)
 - Date: 2026-11-28
 
 ## Context

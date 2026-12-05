@@ -1,6 +1,6 @@
 # ADR-0029: An input that was not checked makes the result incomplete
 
-- Status: Proposed
+- Status: Accepted (2026-12-05)
 - Date: 2026-11-28
 
 ## Context

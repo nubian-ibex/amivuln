@@ -1,6 +1,6 @@
 # ADR-0023: On RHEL the stream of a module fix is read from its build id
 
-- Status: Proposed
+- Status: Accepted (2026-12-05)
 - Date: 2026-11-28
 - Supersedes: ADR-0021, which stays in force for Rocky Linux and AlmaLinux
 - Amends: ADR-0014, ADR-0020

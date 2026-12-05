@@ -1,6 +1,6 @@
 # ADR-0027: Summaries count unknown severity apart
 
-- Status: Proposed
+- Status: Accepted (2026-12-05)
 - Date: 2026-11-28
 
 ## Context
