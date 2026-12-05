@@ -9,6 +9,8 @@ extend-ignore-re = ["\\[[0-9a-f]{7}\\]\\(https://github\\.com/[^)]*/commit/[0-9a
 ratatui = "ratatui"
 OpenSCAP = "OpenSCAP"
 SCAP = "SCAP"
+gost = "gost"
+gosts = "gosts"
 
 [default.extend-words]
 # The Portuguese word for "error", asserted by the locale test.
