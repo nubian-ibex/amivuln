@@ -143,7 +143,30 @@ CVEs on the machine's packages, Trivy 2799. Trivy reports nothing amivuln
 does not (0 extra); it does not report 1212 of amivuln's CVEs, of which 1179
 are CVEs Ubuntu says affect the machine with no fix released yet
 (`fixed_in` null) and 33 have a fix in a version the machine does not have.
-The Vuls and OpenSCAP comparisons were not run: Vuls needs its own
-vulnerability databases fetched separately (go-cve-dictionary and friends),
-and OpenSCAP evaluates the hardening rules of a SCAP profile, not which
-CVEs affect which package, from the same errata data amivuln reads.
+
+## Result (2026-12-05, Vuls and OpenSCAP)
+
+Vuls 0.43.0 with gost 0.7.4 (the Debian security tracker as its database)
+on the Debian 13 test machine, local scan: Vuls reports 3084 CVEs, amivuln
+3319. The overlap is 3014, and every difference is explained:
+
+- 278 of the 305 CVEs Vuls misses are kernel CVEs on the 6.12.117 image the
+  machine still has installed beside the fixed 6.12.118 one it runs: Vuls
+  judges the running kernel, amivuln judges every installed one (ADR-0015);
+- 27 more are CVEs the tracker lists as open with no fix version yet, which
+  gost's "installed is older than the fix" comparison cannot express and
+  amivuln reports as affected with no fix;
+- 66 of Vuls's 70 extras are the Debian tracker's `TEMP-*` placeholders,
+  not CVE ids; the other 4 are kernel CVEs the tracker already has and
+  OSV's Debian data (amivuln's source) has not imported yet.
+
+OpenSCAP 1.3.16 was not usable for the comparison: offline evaluation of
+Red Hat's CVE OVAL against a Rocky 9.3 container rootfs returned every
+definition as unaffected, in four variants tried (oscap-chroot, the chroot
+with a RHEL CPE patched into os-release, the evaluation inside the
+container, and podman's `--rootfs`): the offline mode does not support the
+uname probe, the collection collapses, and the CPE applicability of the
+content is Red Hat's. The supported path, `oscap-podman` against a real
+RHEL machine, evaluates the same errata file amivuln reads (ADR-0014), so
+the comparison would be of engines, not of data; cve-bin-tool still needs
+the NVD feed.

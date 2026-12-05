@@ -365,23 +365,23 @@ user-login = "dtolnay"
 user-name = "David Tolnay"
 
 [[publisher.jiff]]
-version = "1.0.3"
-when = "2026-11-24"
+version = "1.1.0"
+when = "2026-12-02"
 trusted-publisher = "github:BurntSushi/jiff"
 
 [[publisher.jiff-core]]
-version = "1.0.2"
-when = "2026-11-24"
+version = "1.1.0"
+when = "2026-12-02"
 trusted-publisher = "github:BurntSushi/jiff"
 
 [[publisher.jiff-static]]
-version = "1.0.3"
-when = "2026-11-24"
+version = "1.1.0"
+when = "2026-12-02"
 trusted-publisher = "github:BurntSushi/jiff"
 
 [[publisher.jsonschema]]
-version = "0.64.0"
-when = "2026-12-01"
+version = "0.64.1"
+when = "2026-12-02"
 user-id = 82692
 user-login = "Stranger6667"
 user-name = "Dmitry Dygalo"
@@ -440,13 +440,6 @@ user-id = 6025
 user-login = "Thomasdezeeuw"
 user-name = "Thomas de Zeeuw"
 
-[[publisher.num]]
-version = "0.4.3"
-when = "2024-05-08"
-user-id = 539
-user-login = "cuviper"
-user-name = "Josh Stone"
-
 [[publisher.num-bigint]]
 version = "0.4.8"
 when = "2026-07-05"
@@ -454,23 +447,9 @@ user-id = 539
 user-login = "cuviper"
 user-name = "Josh Stone"
 
-[[publisher.num-complex]]
-version = "0.4.6"
-when = "2024-05-07"
-user-id = 539
-user-login = "cuviper"
-user-name = "Josh Stone"
-
 [[publisher.num-integer]]
 version = "0.1.47"
 when = "2026-08-12"
-user-id = 539
-user-login = "cuviper"
-user-name = "Josh Stone"
-
-[[publisher.num-iter]]
-version = "0.1.46"
-when = "2026-07-07"
 user-id = 539
 user-login = "cuviper"
 user-name = "Josh Stone"
@@ -588,11 +567,11 @@ user-login = "sunfishcode"
 user-name = "Dan Gohman"
 
 [[publisher.rustls]]
-version = "0.23.46"
-when = "2026-10-14"
-user-id = 2751
-user-login = "ctz"
-user-name = "Joe Birr-Pixton"
+version = "0.23.47"
+when = "2026-12-02"
+user-id = 4556
+user-login = "djc"
+user-name = "Dirkjan Ochtman"
 
 [[publisher.rustls-native-certs]]
 version = "0.8.5"
