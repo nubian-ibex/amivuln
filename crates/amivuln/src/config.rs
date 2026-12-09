@@ -175,6 +175,10 @@ pub struct Sources {
     /// (ADR-0035). One small request per advisory of a module package found;
     /// only advisory ids are sent.
     pub rocky_modules: SourceCfg,
+    /// `AlmaLinux`'s errata, for the module stream of each Alma module build
+    /// (ADR-0036): the errata file of a release, about 35 MB, read once per
+    /// cache refresh and reduced. Nothing about the host is sent.
+    pub alma_modules: SourceCfg,
 }
 
 /// A source that sends data out and so is off until asked for: a table that
@@ -316,6 +320,13 @@ impl Default for Config {
                 // Required: without the streams a Rocky module fix cannot be
                 // judged, and the result must say so.
                 rocky_modules: SourceCfg {
+                    enabled: true,
+                    required: true,
+                    url: None,
+                    fallback: Vec::new(),
+                    api_key_file: None,
+                },
+                alma_modules: SourceCfg {
                     enabled: true,
                     required: true,
                     url: None,
@@ -487,6 +498,7 @@ impl Config {
             &mut s.nvd,
             &mut s.rhel_unpatched,
             &mut s.rocky_modules,
+            &mut s.alma_modules,
         ] {
             urls.extend(source.url.as_mut());
             urls.extend(source.fallback.iter_mut());
@@ -741,6 +753,14 @@ enabled = true
 required = true
 # url = \"https://apollo.build.resf.org\"
 
+# The module stream of each AlmaLinux 8 and 9 module build, from AlmaLinux's
+# errata: one file of about 35 MB per release, read again only when the cache
+# expires. Nothing about the host is sent.
+[sources.alma_modules]
+enabled = true
+required = true
+# url = \"https://errata.almalinux.org\"
+
 # Mitigations Red Hat publishes for a CVE (what to do while the fix is not
 # installed). Off by default because it sends each CVE id found to
 # access.redhat.com; --mitigations turns it on for one run.
@@ -795,6 +815,7 @@ fn check_sources(cfg: &Config) -> Result<(), ConfigError> {
         (&"osv", &cfg.sources.osv),
         (&"rhel_unpatched", &cfg.sources.rhel_unpatched),
         (&"rocky_modules", &cfg.sources.rocky_modules),
+        (&"alma_modules", &cfg.sources.alma_modules),
     ] {
         let (name, source): (&str, &SourceCfg) = (*name, source);
         if !source.enabled && source.required {

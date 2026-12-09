@@ -101,3 +101,111 @@ pub(super) async fn load_rocky_builds(
     }
     (Some(builds), Some(report(status, age)))
 }
+
+/// The module builds of `AlmaLinux`'s errata for every release (8 or 9) that has
+/// a module package in the run, and the report of the source; none when no such
+/// package is in the run (ADR-0036).
+pub(super) async fn load_alma_builds(
+    f: &Fetcher<'_>,
+    cfg: &Config,
+    resolved: &[(String, PackageRef)],
+) -> (Option<ModuleBuilds>, Option<SourceReport>) {
+    let source = &cfg.sources.alma_modules;
+    let report = |status: SourceStatus, age: Duration| {
+        report_of(SourceId::AlmaErrata, source.required, status, age)
+    };
+    let releases: std::collections::BTreeSet<u16> = resolved
+        .iter()
+        .filter_map(|(_, p)| match p.ecosystem {
+            Ecosystem::Alma(release @ (8 | 9)) if p.in_module() => Some(release),
+            _ => None,
+        })
+        .collect();
+    if releases.is_empty() {
+        return (None, None);
+    }
+    if !source.enabled {
+        let why = "disabled, so the module fixes of AlmaLinux packages are judged by the product's major version";
+        return (
+            None,
+            Some(report(SourceStatus::Skipped(why.into()), Duration::ZERO)),
+        );
+    }
+    let base = source.url.as_deref().unwrap_or(apollo::ALMA_BASE_URL);
+    let mut builds = ModuleBuilds::default();
+    let mut status = SourceStatus::Ok;
+    let mut age = Duration::ZERO;
+    for release in releases {
+        match alma_release(f, base, release).await {
+            Ok((found, s, a)) => {
+                builds.merge(found);
+                status = worse(status, s);
+                age = age.max(a);
+            }
+            Err(why) => {
+                status = worse(
+                    status,
+                    SourceStatus::Failed(format!("the errata of AlmaLinux {release}: {why}")),
+                );
+            }
+        }
+    }
+    (Some(builds), Some(report(status, age)))
+}
+
+/// The builds of one release: the reduced index of the cache while it is fresh,
+/// else the file again, else what an older copy or the offline database holds.
+async fn alma_release(
+    f: &Fetcher<'_>,
+    base: &str,
+    release: u16,
+) -> Result<(ModuleBuilds, SourceStatus, Duration), String> {
+    use amivuln_cache::Lookup;
+    let key = format!("alma-module-builds:v1:{release}");
+    let age_of = |fetched_at: i64| {
+        Duration::from_secs(u64::try_from(f.now.saturating_sub(fetched_at)).unwrap_or(0))
+    };
+    let read = |entry: &amivuln_cache::Entry, status: SourceStatus| {
+        ModuleBuilds::from_reduced(&entry.body)
+            .map(|b| (b, status, age_of(entry.fetched_at)))
+            .ok_or_else(|| "the cached index is unreadable".to_owned())
+    };
+    let cached = f.cache.get(&key, f.now, f.policy).ok();
+    if let Some(Lookup::Fresh(entry)) = &cached
+        && let Ok(found) = read(entry, SourceStatus::Ok)
+    {
+        return Ok(found);
+    }
+    let fallback = |why: String| -> Result<(ModuleBuilds, SourceStatus, Duration), String> {
+        let older = match &cached {
+            Some(Lookup::Stale(e)) => Some(e.clone()),
+            _ => None,
+        };
+        let installed = || match f.offline_db?.get(&key, f.now, f.policy).ok()? {
+            Lookup::Fresh(e) | Lookup::Stale(e) | Lookup::Expired(e) => Some(e),
+            Lookup::Miss => None,
+        };
+        older
+            .or_else(installed)
+            .and_then(|e| read(&e, SourceStatus::Stale).ok())
+            .ok_or(why)
+    };
+    if f.offline {
+        return fallback("offline and no cached index within the allowed age".into());
+    }
+    let mut body = Vec::new();
+    if let Err(e) = f
+        .http
+        .download(&apollo::alma_errata_url(base, release), &mut body)
+        .await
+    {
+        return fallback(e.to_string());
+    }
+    let found = match apollo::alma_module_builds(&body) {
+        Ok(found) => found,
+        Err(e) => return fallback(e.to_string()),
+    };
+    // A cache that cannot be written only costs the next run a download.
+    let _ = f.cache.put(&key, &found.to_reduced(), None, None, f.now);
+    Ok((found, SourceStatus::Ok, Duration::ZERO))
+}

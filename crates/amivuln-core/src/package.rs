@@ -342,12 +342,16 @@ pub fn is_module_build(version: &str) -> bool {
     version.contains(".module+") || version.contains(".module_el")
 }
 
-/// The build id of a Red Hat module build, `25285+c731a801` in
+/// The build id of a module build (Red Hat, Rocky Linux or `AlmaLinux`), `25285+c731a801` in
 /// `22.23.4-2.module+el8.10.0+25285+c731a801`: every package of one build of one
 /// module stream carries it.
 #[must_use]
 pub fn module_build_id(version: &str) -> Option<&str> {
-    let (_, tail) = version.split_once(".module+")?;
+    // AlmaLinux writes `.module_el9.2.0+44+f932b372`, Red Hat and Rocky Linux
+    // `.module+el9.2.0+44+f932b372`.
+    let (_, tail) = version
+        .split_once(".module+")
+        .or_else(|| version.split_once(".module_"))?;
     // After the release the module was built for: `el8.10.0` or `el8.0.0.z`.
     let (_, id) = tail.split_once('+')?;
     let (number, context) = id.split_once('+')?;
@@ -424,7 +428,7 @@ mod tests {
                 "1-1.module+el8.10.0+25285+c731a801.1",
                 Some("25285+c731a801"),
             ),
-            ("1-1.module_el8.9.0+3827+4dc2c0a1", None),
+            ("1-1.module_el8.9.0+3827+4dc2c0a1", Some("3827+4dc2c0a1")),
             ("1-1.module+el8.10.0", None),
             ("1-1.module+el8.10.0+x+c731a801", None),
             ("1-1.module+el8.10.0+1+", None),

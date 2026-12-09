@@ -238,6 +238,8 @@ struct Judging<'a> {
     unfixed: &'a Unfixed,
     /// The module streams of Rocky Linux's own module builds.
     rocky_builds: Option<&'a ModuleBuilds>,
+    /// The module streams of `AlmaLinux`'s own module builds.
+    alma_builds: Option<&'a ModuleBuilds>,
 }
 
 /// Red Hat's OVAL file of each release, with its report.
@@ -281,6 +283,7 @@ fn build_reports(
         foreign,
         unfixed,
         rocky_builds,
+        alma_builds,
     } = *judging;
     let (mut distro_index, mut lang_index) = (0usize, 0usize);
     let mut foreign_index: std::collections::HashMap<Ecosystem, usize> =
@@ -290,6 +293,8 @@ fn build_reports(
         .map(|(input, pkg)| {
             let builds = if matches!(pkg.ecosystem, Ecosystem::Rocky(_)) {
                 rocky_builds
+            } else if matches!(pkg.ecosystem, Ecosystem::Alma(_)) {
+                alma_builds
             } else {
                 unpatched::release_of(pkg.ecosystem)
                     .and_then(|release| unfixed.get(&release)?.0.as_ref()?.module_builds())
@@ -549,6 +554,8 @@ async fn gather(
     let (rocky_builds, rocky_report) =
         apollo::load_rocky_builds(fetcher, cfg, &distro_resolved, data.as_ref()).await;
     sources.extend(rocky_report);
+    let (alma_builds, alma_report) = apollo::load_alma_builds(fetcher, cfg, &distro_resolved).await;
+    sources.extend(alma_report);
     let mut reports = build_reports(
         resolved,
         separate_lang,
@@ -559,6 +566,7 @@ async fn gather(
             foreign: &foreign,
             unfixed: &unfixed,
             rocky_builds: rocky_builds.as_ref(),
+            alma_builds: alma_builds.as_ref(),
         },
         &nvd_data,
         vex,
@@ -959,6 +967,19 @@ mod tests {
     /// OSV names: one built for its stream (CVE-2099-0001), one for
     /// `nginx:1.24` (0002 and 0009) and one Red Hat's file does not know
     /// (0003). The file lists 0009 as unfixed for the stream.
+    /// The rebuilds' own module sources would reach the network: these tests
+    /// judge what a rebuild falls back to without them, as a user who turned
+    /// them off (and so no longer requires them) gets.
+    fn no_rebuild_sources(cfg: &mut Config) {
+        for source in [
+            &mut cfg.sources.rocky_modules,
+            &mut cfg.sources.alma_modules,
+        ] {
+            source.enabled = false;
+            source.required = false;
+        }
+    }
+
     async fn module_scan(eco: Ecosystem, file: Option<bool>) -> Evaluated {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1028,6 +1049,7 @@ mod tests {
         cfg.sources.distro.url = Some(server.uri());
         cfg.sources.rhel_unpatched.url = Some(server.uri());
         cfg.sources.rhel_unpatched.enabled = file.is_some();
+        no_rebuild_sources(&mut cfg);
         cfg.sources.kev.enabled = false;
         cfg.sources.epss.enabled = false;
         let http = HttpClient::new(HttpConfig {
@@ -1634,6 +1656,7 @@ mod tests {
             foreign: &foreign,
             unfixed: &Unfixed::new(),
             rocky_builds: None,
+            alma_builds: None,
         };
         let reports = build_reports(
             &own_group,

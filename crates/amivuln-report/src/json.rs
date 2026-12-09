@@ -903,6 +903,7 @@ mod tests {
             RedHatCve,
             RedHatOval,
             Apollo,
+            AlmaErrata,
         ]
     }
 

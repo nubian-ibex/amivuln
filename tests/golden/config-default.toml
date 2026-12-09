@@ -62,3 +62,8 @@ fallback = []
 enabled = true
 required = true
 fallback = []
+
+[sources.alma_modules]
+enabled = true
+required = true
+fallback = []
