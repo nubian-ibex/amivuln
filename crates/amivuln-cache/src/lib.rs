@@ -17,7 +17,46 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 1;
+///
+/// Version 2 stores bodies zstd-compressed (ADR-0034). Version 1 files are read
+/// as they are and upgraded when opened for writing.
+const SCHEMA_VERSION: i64 = 2;
+
+/// Bodies shorter than this are stored as they are.
+const COMPRESS_MIN_BYTES: usize = 1024;
+
+/// First bytes of a zstd frame. A stored body that starts with them is a
+/// compressed body: [`compress`] compresses any body that would start with
+/// them, so a raw body is never mistaken for one.
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+fn compress(body: &[u8]) -> Vec<u8> {
+    if body.len() < COMPRESS_MIN_BYTES && !body.starts_with(&ZSTD_MAGIC) {
+        return body.to_vec();
+    }
+    let mut out = Vec::with_capacity(body.len() / 4);
+    // `Fastest` is the only level the encoder implements.
+    ruzstd::encoding::compress(body, &mut out, ruzstd::encoding::CompressionLevel::Fastest);
+    out
+}
+
+fn decompress(stored: Vec<u8>) -> Result<Vec<u8>, CacheError> {
+    use std::io::Read;
+    if !stored.starts_with(&ZSTD_MAGIC) {
+        return Ok(stored);
+    }
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(stored.as_slice())
+        .map_err(|e| CacheError::Io(std::io::Error::other(e.to_string())))?;
+    let mut out = Vec::new();
+    // The limit keeps a corrupt or hostile entry from filling the memory.
+    (&mut decoder)
+        .take(u64::try_from(MAX_BODY_BYTES).unwrap_or(u64::MAX) + 1)
+        .read_to_end(&mut out)?;
+    if out.len() > MAX_BODY_BYTES {
+        return Err(CacheError::BodyTooLarge(out.len()));
+    }
+    Ok(out)
+}
 
 /// Cache failures.
 #[derive(Debug, thiserror::Error)]
@@ -78,7 +117,7 @@ pub enum Lookup {
 pub struct Info {
     /// Number of entries.
     pub entries: u64,
-    /// Total body bytes.
+    /// Total stored bytes (bodies are kept compressed).
     pub bytes: u64,
 }
 
@@ -103,7 +142,7 @@ impl Cache {
         }
         let conn = Connection::open(path)?;
         restrict_file(path)?;
-        Self::init(conn)
+        Self::init(conn, true)
     }
 
     /// Opens an existing database read-only (the installed offline database).
@@ -113,7 +152,7 @@ impl Cache {
     /// Fails on SQLite errors or a newer schema.
     pub fn open_read_only(path: &Path) -> Result<Self, CacheError> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Self::init(conn)
+        Self::init(conn, false)
     }
 
     /// Opens an in-memory cache (tests).
@@ -122,10 +161,10 @@ impl Cache {
     ///
     /// Fails on SQLite errors.
     pub fn in_memory() -> Result<Self, CacheError> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, true)
     }
 
-    fn init(conn: Connection) -> Result<Self, CacheError> {
+    fn init(conn: Connection, writable: bool) -> Result<Self, CacheError> {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(CacheError::NewerSchema(version));
@@ -139,8 +178,10 @@ impl Cache {
                      last_modified TEXT,
                      fetched_at    INTEGER NOT NULL
                  ) WITHOUT ROWID;
-                 PRAGMA user_version = 1;",
+                 PRAGMA user_version = 2;",
             )?;
+        } else if version < SCHEMA_VERSION && writable {
+            conn.execute_batch("PRAGMA user_version = 2;")?;
         }
         Ok(Self { conn })
     }
@@ -168,7 +209,8 @@ impl Cache {
             .optional()?;
         Ok(match entry {
             None => Lookup::Miss,
-            Some(e) => {
+            Some(mut e) => {
+                e.body = decompress(std::mem::take(&mut e.body))?;
                 // A clock that went backwards counts as age zero, not negative.
                 let age = now.saturating_sub(e.fetched_at).max(0);
                 if age < policy.ttl {
@@ -198,12 +240,13 @@ impl Cache {
         if body.len() > MAX_BODY_BYTES {
             return Err(CacheError::BodyTooLarge(body.len()));
         }
+        let stored = compress(body);
         self.conn.execute(
             "INSERT INTO http_cache (key, body, etag, last_modified, fetched_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(key) DO UPDATE SET body = excluded.body, etag = excluded.etag,
                  last_modified = excluded.last_modified, fetched_at = excluded.fetched_at",
-            params![key, body, etag, last_modified, now],
+            params![key, stored, etag, last_modified, now],
         )?;
         Ok(())
     }
@@ -471,6 +514,53 @@ mod tests {
         );
         c.clear().unwrap();
         assert_eq!(c.info().unwrap().entries, 0);
+    }
+
+    #[test]
+    fn large_bodies_are_stored_compressed_and_read_back_whole() {
+        let c = cache();
+        let body = br#"{"affected":[{"package":"linux","versions":["6.8.0-31.31"]}]}"#.repeat(2000);
+        c.put("big", &body, None, None, 0).unwrap();
+        assert!(matches!(c.get("big", 0, POLICY).unwrap(), Lookup::Fresh(e) if e.body == body));
+        let stored = c.info().unwrap().bytes;
+        assert!(stored * 5 < body.len() as u64, "{stored} of {}", body.len());
+    }
+
+    #[test]
+    fn a_body_that_looks_like_a_zstd_frame_survives() {
+        let c = cache();
+        let mut body = ZSTD_MAGIC.to_vec();
+        body.extend_from_slice(b"not a frame");
+        c.put("odd", &body, None, None, 0).unwrap();
+        assert!(matches!(c.get("odd", 0, POLICY).unwrap(), Lookup::Fresh(e) if e.body == body));
+    }
+
+    #[test]
+    fn a_version_1_file_is_read_and_upgraded_when_opened_for_writing() {
+        let dir = std::env::temp_dir().join(format!("amivuln-v1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE http_cache (key TEXT PRIMARY KEY NOT NULL, body BLOB NOT NULL,
+                 etag TEXT, last_modified TEXT, fetched_at INTEGER NOT NULL) WITHOUT ROWID;
+                 INSERT INTO http_cache VALUES ('k', x'6f6c64', NULL, NULL, 0);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let ro = Cache::open_read_only(&path).unwrap();
+        assert!(matches!(ro.get("k", 0, POLICY).unwrap(), Lookup::Fresh(e) if e.body == b"old"));
+        drop(ro);
+        let rw = Cache::open(&path).unwrap();
+        let v: i64 = rw
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
