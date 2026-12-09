@@ -38,6 +38,7 @@ use crate::pipeline::{
     upstream_assess,
 };
 
+mod apollo;
 mod inputs;
 mod osv;
 mod resolve;
@@ -235,6 +236,8 @@ struct Judging<'a> {
     foreign: &'a [(Ecosystem, DistroData)],
     /// Red Hat's file of each RHEL release among the packages.
     unfixed: &'a Unfixed,
+    /// The module streams of Rocky Linux's own module builds.
+    rocky_builds: Option<&'a ModuleBuilds>,
 }
 
 /// Red Hat's OVAL file of each release, with its report.
@@ -277,6 +280,7 @@ fn build_reports(
         language: lang_data,
         foreign,
         unfixed,
+        rocky_builds,
     } = *judging;
     let (mut distro_index, mut lang_index) = (0usize, 0usize);
     let mut foreign_index: std::collections::HashMap<Ecosystem, usize> =
@@ -284,8 +288,12 @@ fn build_reports(
     resolved
         .iter()
         .map(|(input, pkg)| {
-            let builds = unpatched::release_of(pkg.ecosystem)
-                .and_then(|release| unfixed.get(&release)?.0.as_ref()?.module_builds());
+            let builds = if matches!(pkg.ecosystem, Ecosystem::Rocky(_)) {
+                rocky_builds
+            } else {
+                unpatched::release_of(pkg.ecosystem)
+                    .and_then(|release| unfixed.get(&release)?.0.as_ref()?.module_builds())
+            };
             // The same rule as `split_language`.
             let own_pass = separate_lang && !judged_by_host(host, pkg.ecosystem);
             let Assessment {
@@ -538,6 +546,9 @@ async fn gather(
         nvd_data = load_and_map_nvd(fetcher, cfg, resolved, &mut sources).await;
     }
     let unfixed = load_unfixed(fetcher, cfg, resolved).await;
+    let (rocky_builds, rocky_report) =
+        apollo::load_rocky_builds(fetcher, cfg, &distro_resolved, data.as_ref()).await;
+    sources.extend(rocky_report);
     let mut reports = build_reports(
         resolved,
         separate_lang,
@@ -547,6 +558,7 @@ async fn gather(
             language: lang_data.as_ref(),
             foreign: &foreign,
             unfixed: &unfixed,
+            rocky_builds: rocky_builds.as_ref(),
         },
         &nvd_data,
         vex,
@@ -1621,6 +1633,7 @@ mod tests {
             language: None,
             foreign: &foreign,
             unfixed: &Unfixed::new(),
+            rocky_builds: None,
         };
         let reports = build_reports(
             &own_group,

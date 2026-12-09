@@ -169,12 +169,11 @@ Found while testing and not fixed yet.
   dpkg and apk databases are, would drop the dependency.
 - A Rocky Linux package list is always incomplete, because it cannot name the
   source packages.
-- The fixes of one module stream are not told apart from another's on Rocky
-  Linux and AlmaLinux: the stream of a fix is read from its build id on RHEL
-  (ADR-0023), where the id is published, and by a heuristic there, so a
-  package can be reported as affected with the fix version of another stream,
-  and a CVE the rebuild does not list for its stream can read as patched
-  because of another stream's fix. Dropping those findings is not safe: the
+- The fixes of one module stream are not told apart from another's on
+  AlmaLinux: the stream of a fix is read from its build id on RHEL (ADR-0023)
+  and from Rocky's advisories on Rocky Linux (ADR-0035), and by the product's
+  major version on AlmaLinux, so a package can be reported as affected with the
+  fix version of another stream there. Dropping those findings is not safe: the
   rebuild defers or says nothing about most of them.
 - AlmaLinux 10 is never complete: its errata omit binary packages, so a
   vulnerable package can read as clean (ADR-0024). Rocky Linux 10 reads as a

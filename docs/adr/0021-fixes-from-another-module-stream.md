@@ -3,7 +3,7 @@
 - Status: Accepted (2026-11-27, by the maintainer)
 - Date: 2026-11-26
 - Amends: ADR-0018, ADR-0020
-- Superseded by: ADR-0023 (proposed) for RHEL; in force for Rocky Linux and
+- Superseded by: ADR-0023 for RHEL and ADR-0035 for Rocky Linux; in force for
   AlmaLinux
 
 ## Context

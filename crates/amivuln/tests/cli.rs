@@ -1645,8 +1645,9 @@ async fn osv_advisories_stay_with_the_package_they_were_found_for() {
         .and(path("/osv/v1/querybatch"))
         .respond_with(|req: &wiremock::Request| {
             let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
-            let results: Vec<_> = asked["queries"]
-                .as_array()
+            let results: Vec<_> = asked
+                .get("queries")
+                .and_then(serde_json::Value::as_array)
                 .unwrap()
                 .iter()
                 .map(|q| {
@@ -3611,6 +3612,158 @@ async fn el10_osv(ecosystem: &str, required: bool) -> (MockServer, tempfile::Tem
     (server, home)
 }
 
+/// A Rocky Linux module package is judged by the stream Rocky's advisories
+/// name for each build, not by the product's major version (ADR-0035): the
+/// `nginx:1.24` fix of a CVE does not judge an `nginx:1.22` package, though
+/// both are 1.x.
+async fn rocky_module_server(apollo_answers: bool) -> (MockServer, tempfile::TempDir) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/osv/v1/querybatch"))
+        .respond_with(|req: &wiremock::Request| {
+            let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let results: Vec<_> = asked
+                .get("queries")
+                .and_then(serde_json::Value::as_array)
+                .unwrap()
+                .iter()
+                .map(|_| {
+                    serde_json::json!({"vulns": [{"id": "RLSA-2026:0001"}, {"id": "RLSA-2026:0002"}]})
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "results": results }))
+        })
+        .mount(&server)
+        .await;
+    for (id, cve, fix) in [
+        (
+            "RLSA-2026:0001",
+            "CVE-2026-0001",
+            "2:1.22.1-9.module+el9.5.0+100+aaaa",
+        ),
+        (
+            "RLSA-2026:0002",
+            "CVE-2026-0002",
+            "2:1.24.0-1.module+el9.5.0+200+bbbb",
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/osv/v1/vulns/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": id,
+                "upstream": [cve],
+                "affected": [{
+                    "package": {"name": "nginx", "ecosystem": "Rocky Linux:9"},
+                    "ranges": [{"type": "ECOSYSTEM", "events": [
+                        {"introduced": "0"}, {"fixed": fix}
+                    ]}]
+                }]
+            })))
+            .mount(&server)
+            .await;
+    }
+    if apollo_answers {
+        for (id, build, stream) in [
+            (
+                "RLSA-2026:0001",
+                "nginx-2:1.22.1-9.module+el9.5.0+100+aaaa.x86_64.rpm",
+                "1.22",
+            ),
+            (
+                "RLSA-2026:0002",
+                "nginx-2:1.24.0-1.module+el9.5.0+200+bbbb.x86_64.rpm",
+                "1.24",
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v3/advisories/{id}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "packages": [{"nevra": build, "module_name": "nginx", "module_stream": stream}]
+                })))
+                .mount(&server)
+                .await;
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("cfg.toml"),
+        format!(
+            "[network]\nallow_insecure_http = true\nretries = 0\n[sources.distro]\nurl = \"{0}/osv\"\n\
+             [sources.rocky_modules]\nurl = \"{0}\"\n\
+             [sources.rhel_unpatched]\nenabled = false\n\
+             [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let bom = serde_json::json!({"bomFormat": "CycloneDX", "components": [
+        {"purl": "pkg:rpm/rocky/nginx@1.22.1-3.module%2Bel9.4.0%2B50%2Bcccc?epoch=2",
+         "properties": [{"name": "syft:metadata:modularityLabel",
+                         "value": "nginx:1.22:9040020240101000000:cccc"}]},
+    ]});
+    std::fs::write(home.path().join("bom.json"), bom.to_string()).unwrap();
+    (server, home)
+}
+
+async fn ask_rocky_sbom(home: &tempfile::TempDir) -> (Option<i32>, serde_json::Value) {
+    let mut cmd = Command::cargo_bin("amivuln").unwrap();
+    cmd.env_clear()
+        .env("HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env("PATH", "/nonexistent")
+        .arg("--config")
+        .arg(home.path().join("cfg.toml"))
+        .args(["--distro", "rocky:9", "--sbom"])
+        .arg(home.path().join("bom.json"))
+        .args(["-f", "json"]);
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    (out.status.code(), json(&out))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rocky_module_fix_judges_by_the_stream_its_advisory_names() {
+    let (_server, home) = rocky_module_server(true).await;
+    let (_code, v) = ask_rocky_sbom(&home).await;
+    let target = &v["targets"][0];
+    let ids = |key: &str| -> Vec<String> {
+        target[key]
+            .as_array()
+            .map(|l| {
+                l.iter()
+                    .map(|f| f["id"].as_str().unwrap().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // The 1.22 fix is above the installed build; the 1.24 one is another stream's.
+    assert_eq!(ids("findings"), ["CVE-2026-0001"], "{v}");
+    assert_eq!(ids("unverified"), ["CVE-2026-0002"], "{v}");
+    let apollo = v["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "apollo")
+        .unwrap();
+    assert_eq!(apollo["status"], "ok", "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rocky_module_streams_that_cannot_be_read_make_the_result_incomplete() {
+    let (_server, home) = rocky_module_server(false).await;
+    let (code, v) = ask_rocky_sbom(&home).await;
+    assert_eq!(code, Some(2), "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+    let apollo = v["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "apollo")
+        .unwrap();
+    assert_eq!(apollo["status"], "failed", "{v}");
+}
+
 /// `AlmaLinux` 10's errata leave binary packages out: a package they do not name
 /// reads as clean, so the result is never complete (ADR-0024).
 #[tokio::test(flavor = "multi_thread")]
@@ -4054,6 +4207,7 @@ async fn config_show_hides_credentials_and_keeps_hosts() {
         "nvd",
         "mitigations",
         "rhel_unpatched",
+        "rocky_modules",
     ] {
         let host = source.replace('_', "-");
         let mirror = format!("{host}-mirror");

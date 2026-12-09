@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod apollo;
 pub mod arch;
 mod cvss;
 pub mod epss;

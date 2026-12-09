@@ -902,6 +902,7 @@ mod tests {
             Glsa,
             RedHatCve,
             RedHatOval,
+            Apollo,
         ]
     }
 
