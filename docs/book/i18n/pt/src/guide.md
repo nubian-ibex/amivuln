@@ -340,13 +340,6 @@ fica incompleta. As consultas ao OSV têm um disjuntor próprio, então consulta
 que falham nunca impedem a busca de um advisory. Com os padrões, um endpoint que
 conecta e fica em silêncio é abandonado após cerca de 90 s, e um que não
 conecta, após cerca de 30 s.
-||||||| 813e089
-repetidamente aciona um disjuntor por endpoint e é ignorado pelo restante da
-execução (`cooldown`, 30 s por padrão), de modo que um espelho morto não trava a
-verificação. Um host lento pode ser desacelerado de propósito com
-`min_interval`, que espaça as requisições ao mesmo host (por exemplo
-`"100ms"`).
-
 
 A ordem de fallback é: endpoint primário, depois espelhos, depois o cache,
 depois o banco offline instalado (veja a seção sobre o banco offline) e, por

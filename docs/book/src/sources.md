@@ -41,24 +41,6 @@ E4S). amivuln follows the Fedora rule: an installed version at or above any
 published fix is patched, and an older one is reported against the lowest fix.
 A host that is not on the lowest stream can therefore see a fix it cannot
 install; the finding names the version so the stream can be checked.
-||||||| 813e089
-security advisories (RHSA and RHBA). OSV files a package under the repository
-it ships in (`Red Hat:enterprise_linux:9::baseos`, `::appstream`, `::crb`) and
-the rpm database does not record which, so amivuln asks all three and merges
-the answers. One CVE usually has several fixes, one per minor stream (GA, EUS,
-E4S). amivuln follows the Fedora rule: an installed version at or above any
-published fix is patched, and an older one is reported against the lowest fix.
-A host that is not on the lowest stream can therefore see a fix it cannot
-install; the finding names the version so the stream can be checked.
-
-package under the repository it ships in (`Red Hat:enterprise_linux:9::baseos`,
-`::appstream`, `::crb`) and the rpm database does not record which, so amivuln
-asks all three and merges the answers. One CVE usually has several fixes, one
-per minor stream (GA, EUS, E4S). amivuln follows the Fedora rule: an installed
-version at or above any published fix is patched, and an older one is reported
-against the lowest fix. A host that is not on the lowest stream can therefore
-see a fix it cannot install; the finding names the version so the stream can be
-checked.
 
 **Unfixed CVEs.** OSV carries advisories that shipped a fix. A CVE that Red Hat
 has not fixed (`Affected`, `Fix deferred`, `Will not fix`, `Out of support
@@ -79,13 +61,6 @@ module fixes apply to a RHEL package (see
 [Supported distributions](#supported-distributions) and ADR-0023). Red Hat
 publishes no such file for release 10, so the source is shown as skipped there
 and a result for RHEL 10 or a rebuild of it stays a lower bound. Nothing about the host is sent; turn it
-||||||| 813e089
-support scope`). A CVE OSV already has an answer for, for that package, keeps OSV's answer. `Under investigation` is not reported.
-The file has no state for RHEL 10, so the source is shown as skipped there and
-the RHEL 10 result stays a lower bound. Nothing about the host is sent; turn it
-
-and a result for RHEL 10 or a rebuild of it stays a lower bound. Nothing about
-the host is sent; turn it
 off with `sources.rhel_unpatched.enabled = false`. The data is published by Red
 Hat under CC BY 4.0. Kernel packages are listed against hundreds of CVEs,
 most of them low and deferred: that is what Red Hat says.
@@ -109,14 +84,6 @@ How a target is identified, and what the data can and cannot show:
 - **Release 10 of the rebuilds** (ADR-0024). A Rocky Linux 10 result is a lower bound: no list of unfixed CVEs exists, and OSV leaves some CVEs out of some advisories. An AlmaLinux 10 result is always incomplete (exit 2): many of its advisories, in OSV and in AlmaLinux's own errata, name only the noarch packages of an update, so a vulnerable binary such as `glibc` can read as clean. What is found is shown. AlmaLinux Kitten is not recognised.
 - **Debian and Ubuntu.** The host is read from `/var/lib/dpkg` (nothing is run); containers, `--packages-from` lists, SBOMs and `name@version` work too, with the source package's name where the input cannot state it (ADR-0019). Advisories name source packages and their versions, so those are what is compared (the `Source:` field, a purl's `upstream` qualifier or Trivy's source properties), and a signed kernel image is judged as the kernel it was built from (`Built-Using:`). Data: OSV, which also lists open issues (reported as affected with no fix version). An advisory can cover several packages: only a fix that names the package counts, and a package the advisory lists without a fix is affected with none. A release past its support is incomplete (see [Releases past their support](#releases-past-their-support)). A release OSV holds no data for is incomplete too, never clean.
 - **openSUSE Leap 15.x and 16.x, and Tumbleweed.** The host is read through
-||||||| 813e089
-- **Red Hat Enterprise Linux 8, 9 and 10.** The host is read through `rpm`; UBI containers work. Data: OSV's Red Hat ecosystem, plus the unfixed CVEs of Red Hat's OVAL file on RHEL 8 and 9 (see below); RHEL 10 stays a lower bound. RHEL 10 is judged by its minor release (ADR-0017), read from `VERSION_ID` or given as `--distro rhel:10.2`: that minor and the later ones are asked, so a host on an earlier minor can be shown a fix only a later one ships, and a RHEL 10 given without a minor is incomplete. The Extended Update Support streams are not read.
-- **Rocky Linux and AlmaLinux 8 and 9.** The host is read through `rpm`. Data: OSV, plus the unfixed CVEs of Red Hat's OVAL file for the same release (see below), because both rebuild Red Hat's sources. OSV files many Rocky Linux advisories under the source package, so both names are asked (ADR-0018): a Rocky Linux package given without its source, as with `name@version` or a purl without an `upstream` qualifier, is shown with what is found and is incomplete. A fix built for a module stream is not applied to a RHEL, Rocky Linux or AlmaLinux package installed outside a module. A package of a module stream also gets the unfixed CVEs of that stream, read from the rpm database or the SBOM, and is incomplete without it (ADR-0020); the fixes of one stream are not told apart from another's. A fix Red Hat shipped that the rebuild has not yet is in neither, so it stays invisible until the rebuild's own advisory exists.
-- **Debian and Ubuntu.** The host is read from `/var/lib/dpkg` (nothing is run); containers, `--packages-from` lists, SBOMs and `name@version` work too, with the source package's name where the input cannot state it (ADR-0019). Advisories name source packages and their versions, so those are what is compared (the `Source:` field, a purl's `upstream` qualifier or Trivy's source properties), and a signed kernel image is judged as the kernel it was built from (`Built-Using:`). Data: OSV, which also lists open issues (reported as affected with no fix version). An advisory can cover several packages: only a fix that names the package counts, and a package the advisory lists without a fix is affected with none. An Ubuntu interim release (an October release, or April of an odd year) is supported for nine months: after that it gets no new advisories, so its result keeps what OSV still holds but is marked incomplete (exit 2). A release OSV holds no data for is incomplete too, never clean.
-- **openSUSE Leap 15.x and 16.0, and Tumbleweed.** The host is read through
-
-- **Release 10 of the rebuilds** (ADR-0024). A Rocky Linux 10 result is a lower bound: no list of unfixed CVEs exists, and OSV leaves some CVEs out of some advisories. An AlmaLinux 10 result is always incomplete (exit 2): many of its advisories, in OSV and in AlmaLinux's own errata, name only the noarch packages of an update, so a vulnerable binary such as `glibc` can read as clean. What is found is shown. AlmaLinux Kitten is not recognised.
-
   `rpm`, and containers work. Data: OSV, keyed by the *source* package (the
   library `libopenssl3` is built from `openssl-3`): amivuln reads the source
   name from the rpm database or an SBOM, and a package list has to give the

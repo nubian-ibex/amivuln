@@ -349,12 +349,6 @@ ellas la fuente queda incompleta. Las consultas a OSV tienen su propio
 cortacircuitos, así que las consultas que fallan nunca impiden descargar un
 aviso. Con los valores por defecto, un endpoint que conecta y no contesta se
 abandona tras unos 90 s, y uno que no conecta, tras unos 30 s.
-||||||| 813e089
-endpoint y se omite durante el resto de la ejecución (`cooldown`, 30 s por
-defecto), de modo que un espejo caído no detiene el análisis. Un host lento
-puede ralentizarse a propósito con `min_interval`, que espacia las solicitudes
-al mismo host (por ejemplo `"100ms"`).
-
 
 El orden de respaldo es: endpoint principal, luego los espejos, luego la caché,
 luego la base de datos sin conexión instalada (vea la sección de la base de

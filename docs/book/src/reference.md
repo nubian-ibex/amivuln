@@ -51,11 +51,6 @@
 - 1: finished, findings at or above `--fail-on`
 - 2: incomplete: a required source was unavailable or cannot answer completely, for example for a distribution release past its support
 - 3: a target or another input could not be resolved or checked
-||||||| 813e089
-- 2: incomplete: a required source was unavailable
-- 3: a target could not be resolved
-
-- 3: a target could not be resolved
 - 64: usage or configuration error
 - 70: internal error
 

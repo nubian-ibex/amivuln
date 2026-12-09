@@ -358,12 +358,6 @@ OSV-Abfragen haben einen eigenen Circuit Breaker, sodass fehlschlagende Abfragen
 nie den Abruf eines Advisorys verhindern. Mit den Standardwerten wird ein
 Endpunkt, der die Verbindung annimmt und schweigt, nach etwa 90 s aufgegeben,
 einer ohne Verbindung nach etwa 30 s.
-||||||| 813e089
-einen Circuit Breaker pro Endpunkt aus und wird für den Rest eines Laufs
-übersprungen (`cooldown`, standardmäßig 30 s), sodass ein toter Mirror den Scan
-nicht aufhält. Ein langsamer Host kann mit `min_interval` bewusst gebremst
-werden, das Anfragen an denselben Host staffelt (zum Beispiel `"100ms"`).
-
 
 Die Reihenfolge der Ausweichstufen ist: primärer Endpunkt, dann Mirrors, dann
 der Cache, dann die installierte Offline-Datenbank (siehe den Abschnitt zur
