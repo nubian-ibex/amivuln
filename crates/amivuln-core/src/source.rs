@@ -27,6 +27,8 @@ pub enum SourceId {
     RedHatCve,
     /// Red Hat's OVAL file with the CVEs it has not fixed.
     RedHatOval,
+    /// Rocky Linux's Apollo, for the module stream of each Rocky module build.
+    Apollo,
 }
 
 impl SourceId {
@@ -44,6 +46,7 @@ impl SourceId {
             Self::Glsa => "glsa",
             Self::RedHatCve => "redhat-cve",
             Self::RedHatOval => "redhat-oval",
+            Self::Apollo => "apollo",
         }
     }
 }

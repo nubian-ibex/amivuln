@@ -561,7 +561,11 @@ fn fixes_where(
 /// name alone: the fix compares against the source's release. The epoch is left
 /// out of both, as the source's is not known and the subpackage's may differ
 /// from it (ADR-0018, `source_pair`).
-fn source_release_verdict(pkg: &PackageRef, published: &[(String, String)]) -> Option<Verdict> {
+fn source_release_verdict(
+    pkg: &PackageRef,
+    published: &[(String, String)],
+    builds: Option<&ModuleBuilds>,
+) -> Option<Verdict> {
     let (Ecosystem::Rocky(_), Some(source), Some(_)) =
         (pkg.ecosystem, &pkg.source_name, &pkg.source_vr)
     else {
@@ -569,8 +573,7 @@ fn source_release_verdict(pkg: &PackageRef, published: &[(String, String)]) -> O
     };
     let mut fixes = published.to_vec();
     let source_fixes = fixes.iter().filter(|(name, _)| name == source).count();
-    // Rocky Linux only, whose streams Red Hat's builds say nothing about.
-    fixes.retain(|(_, fix)| !another_world(pkg, &rpm_version(&restore_epoch(pkg, fix)), None));
+    fixes.retain(|(_, fix)| !another_world(pkg, &rpm_version(&restore_epoch(pkg, fix)), builds));
     let source_left = fixes.iter().filter(|(name, _)| name == source).count();
     let names_it = fixes.iter().any(|(name, _)| *name == pkg.name);
     // A fix naming a binary of the source's release wins.
@@ -652,9 +655,10 @@ fn product_line(version: &Version) -> &str {
 /// must be of its stream. Such a fix neither settles nor shapes the verdict.
 ///
 /// On RHEL the stream of a module fix is the one Red Hat's build id belongs to,
-/// and a build no data names cannot judge (ADR-0023). Rocky Linux and
-/// `AlmaLinux` have build ids of their own, for which no source is read: there
-/// a fix of another product line belongs to another stream (ADR-0021).
+/// and a build no data names cannot judge (ADR-0023). Rocky Linux's build ids
+/// are its own: its advisories name the stream of each (ADR-0035), and the rule
+/// is the same. Without them, and on `AlmaLinux`, whose ids no source gives, a
+/// fix of another product line belongs to another stream (ADR-0021).
 fn another_world(pkg: &PackageRef, fix: &Version, builds: Option<&ModuleBuilds>) -> bool {
     if !matches!(
         pkg.ecosystem,
@@ -674,7 +678,11 @@ fn another_world(pkg: &PackageRef, fix: &Version, builds: Option<&ModuleBuilds>)
     if !pkg.in_module() {
         return true;
     }
-    if matches!(pkg.ecosystem, Ecosystem::Rhel(_)) {
+    // Rocky Linux's own build ids are read from its advisories (ADR-0035); with
+    // none loaded it falls back to the product line below.
+    if matches!(pkg.ecosystem, Ecosystem::Rhel(_))
+        || (matches!(pkg.ecosystem, Ecosystem::Rocky(_)) && builds.is_some())
+    {
         return !matches!(
             (&pkg.module_stream, builds),
             (Some(stream), Some(builds)) if builds.built_for(&evr.to_string(), stream)
@@ -749,7 +757,7 @@ fn judge(
             // A Rocky Linux subpackage is judged by its source's release,
             // which may say unverified when every source fix is of another
             // stream.
-            return source_release_verdict(pkg, &published)
+            return source_release_verdict(pkg, &published, builds)
                 .or(Some(Verdict::Affected { fixed_in: None }));
         }
         return Some(if fixes.is_empty() {
@@ -771,7 +779,7 @@ fn judge(
             .min_by(|a, b| a.compare(b).unwrap_or(Ordering::Equal))
             .unwrap_or(first),
     };
-    source_release_verdict(pkg, &published).or_else(|| {
+    source_release_verdict(pkg, &published, builds).or_else(|| {
         Some(classify(
             &installed,
             &DistroStatus::Fixed((*chosen).clone()),

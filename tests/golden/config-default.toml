@@ -57,3 +57,8 @@ required = false
 enabled = true
 required = false
 fallback = []
+
+[sources.rocky_modules]
+enabled = true
+required = true
+fallback = []

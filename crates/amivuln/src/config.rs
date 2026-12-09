@@ -171,6 +171,10 @@ pub struct Sources {
     /// their rebuilds),
     /// 11 MB read once per cache refresh. Nothing about the host is sent.
     pub rhel_unpatched: SourceCfg,
+    /// Rocky Linux's Apollo, for the module stream of each Rocky module build
+    /// (ADR-0035). One small request per advisory of a module package found;
+    /// only advisory ids are sent.
+    pub rocky_modules: SourceCfg,
 }
 
 /// A source that sends data out and so is off until asked for: a table that
@@ -305,6 +309,15 @@ impl Default for Config {
                 rhel_unpatched: SourceCfg {
                     enabled: true,
                     required: false,
+                    url: None,
+                    fallback: Vec::new(),
+                    api_key_file: None,
+                },
+                // Required: without the streams a Rocky module fix cannot be
+                // judged, and the result must say so.
+                rocky_modules: SourceCfg {
+                    enabled: true,
+                    required: true,
                     url: None,
                     fallback: Vec::new(),
                     api_key_file: None,
@@ -473,6 +486,7 @@ impl Config {
             &mut s.osv,
             &mut s.nvd,
             &mut s.rhel_unpatched,
+            &mut s.rocky_modules,
         ] {
             urls.extend(source.url.as_mut());
             urls.extend(source.fallback.iter_mut());
@@ -719,6 +733,14 @@ enabled = true
 required = false
 # url = \"https://security.access.redhat.com\"
 
+# The module stream of each Rocky Linux module build, from Rocky's advisory
+# service: one small request per advisory of a module package found. Only
+# advisory ids are sent, nothing about the host.
+[sources.rocky_modules]
+enabled = true
+required = true
+# url = \"https://apollo.build.resf.org\"
+
 # Mitigations Red Hat publishes for a CVE (what to do while the fix is not
 # installed). Off by default because it sends each CVE id found to
 # access.redhat.com; --mitigations turns it on for one run.
@@ -772,6 +794,7 @@ fn check_sources(cfg: &Config) -> Result<(), ConfigError> {
         (&"epss", &cfg.sources.epss),
         (&"osv", &cfg.sources.osv),
         (&"rhel_unpatched", &cfg.sources.rhel_unpatched),
+        (&"rocky_modules", &cfg.sources.rocky_modules),
     ] {
         let (name, source): (&str, &SourceCfg) = (*name, source);
         if !source.enabled && source.required {

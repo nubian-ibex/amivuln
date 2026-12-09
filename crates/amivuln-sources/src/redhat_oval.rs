@@ -112,6 +112,14 @@ fn without_devel(stream: &str) -> (&str, &str) {
 }
 
 impl ModuleBuilds {
+    /// Records that the module build `id` belongs to `stream` (`nodejs:22`).
+    pub fn insert(&mut self, id: &str, stream: &str) {
+        self.0
+            .entry(id.to_owned())
+            .or_default()
+            .insert(stream.to_owned());
+    }
+
     /// Whether the module build named in `version` is of `stream`
     /// (`nodejs:22`). False for a build the file does not list.
     #[must_use]
