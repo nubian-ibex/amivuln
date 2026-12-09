@@ -29,6 +29,8 @@ pub enum SourceId {
     RedHatOval,
     /// Rocky Linux's Apollo, for the module stream of each Rocky module build.
     Apollo,
+    /// `AlmaLinux`'s errata, for the module stream of each Alma module build.
+    AlmaErrata,
 }
 
 impl SourceId {
@@ -47,6 +49,7 @@ impl SourceId {
             Self::RedHatCve => "redhat-cve",
             Self::RedHatOval => "redhat-oval",
             Self::Apollo => "apollo",
+            Self::AlmaErrata => "alma-errata",
         }
     }
 }

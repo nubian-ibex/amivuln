@@ -112,6 +112,52 @@ fn without_devel(stream: &str) -> (&str, &str) {
 }
 
 impl ModuleBuilds {
+    /// One line per build id, `id<TAB>stream stream`: the form a source that
+    /// reads a large file keeps in the cache.
+    #[must_use]
+    pub fn to_reduced(&self) -> Vec<u8> {
+        let mut out = String::new();
+        for (id, streams) in &self.0 {
+            out.push_str(id);
+            for (i, stream) in streams.iter().enumerate() {
+                out.push(if i == 0 { '\t' } else { ' ' });
+                out.push_str(stream);
+            }
+            out.push('\n');
+        }
+        out.into_bytes()
+    }
+
+    /// Reads what [`Self::to_reduced`] wrote; `None` when a line is not in that
+    /// form.
+    #[must_use]
+    pub fn from_reduced(bytes: &[u8]) -> Option<Self> {
+        let mut builds = Self::default();
+        for line in std::str::from_utf8(bytes).ok()?.lines() {
+            let (id, streams) = line.split_once('\t')?;
+            if id.is_empty() || !streams.split(' ').all(is_stream) {
+                return None;
+            }
+            for stream in streams.split(' ') {
+                builds.insert(id, stream);
+            }
+        }
+        Some(builds)
+    }
+
+    /// Adds every build `other` knows.
+    pub fn merge(&mut self, other: Self) {
+        for (id, streams) in other.0 {
+            self.0.entry(id).or_default().extend(streams);
+        }
+    }
+
+    /// Whether any build is known.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Records that the module build `id` belongs to `stream` (`nodejs:22`).
     pub fn insert(&mut self, id: &str, stream: &str) {
         self.0

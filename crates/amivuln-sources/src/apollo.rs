@@ -96,6 +96,76 @@ pub fn add_module_builds(bytes: &[u8], builds: &mut ModuleBuilds) -> Result<(), 
     Ok(())
 }
 
+/// Where `AlmaLinux` publishes its errata.
+pub const ALMA_BASE_URL: &str = "https://errata.almalinux.org";
+
+/// Largest errata file accepted; the real one of release 9 is 35 MB.
+pub const ALMA_MAX_BYTES: usize = 256 * 1024 * 1024;
+
+/// The address of the errata of one release, a file of every advisory.
+#[must_use]
+pub fn alma_errata_url(base: &str, release: u16) -> String {
+    format!("{}/{release}/errata.json", base.trim_end_matches('/'))
+}
+
+#[derive(Deserialize)]
+struct AlmaAdvisory {
+    pkglist: Option<AlmaPackages>,
+}
+
+#[derive(Deserialize)]
+struct AlmaPackages {
+    module: Option<AlmaModule>,
+    #[serde(default)]
+    packages: Vec<AlmaPackage>,
+}
+
+#[derive(Deserialize)]
+struct AlmaModule {
+    name: String,
+    stream: String,
+}
+
+#[derive(Deserialize)]
+struct AlmaPackage {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    release: String,
+}
+
+/// The module builds of `AlmaLinux`'s errata file: each advisory of a module
+/// names the module and stream beside the packages, whose release carries the
+/// build id.
+///
+/// # Errors
+///
+/// Fails on a file that is too large or not the errata.
+pub fn alma_module_builds(bytes: &[u8]) -> Result<ModuleBuilds, ApolloError> {
+    if bytes.len() > ALMA_MAX_BYTES {
+        return Err(ApolloError::TooLarge);
+    }
+    let advisories: Vec<AlmaAdvisory> =
+        serde_json::from_slice(bytes).map_err(|e| ApolloError::Malformed(e.to_string()))?;
+    let mut builds = ModuleBuilds::default();
+    for advisory in advisories {
+        let Some(AlmaPackages {
+            module: Some(module),
+            packages,
+        }) = advisory.pkglist
+        else {
+            continue;
+        };
+        for package in &packages {
+            let release = format!("{}-{}", package.version, package.release);
+            if let Some(id) = module_build_id(&release) {
+                builds.insert(id, &format!("{}:{}", module.name, module.stream));
+            }
+        }
+    }
+    Ok(builds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +217,31 @@ mod tests {
             advisory_url("https://x.example/", "RLSA-2025:1"),
             "https://x.example/api/v3/advisories/RLSA-2025:1"
         );
+    }
+
+    const ALMA: &str = r#"[
+      {"updateinfo_id":"ALSA-2023:6120","pkglist":{"module":{"name":"nginx","stream":"1.22"},
+        "packages":[{"version":"1.22.1","release":"3.module_el9.2.0+44+f932b372.1.alma.1"}]}},
+      {"updateinfo_id":"ALSA-2023:1","pkglist":{"module":null,
+        "packages":[{"version":"5.1","release":"1.el9"}]}},
+      {"updateinfo_id":"ALSA-2023:2","pkglist":{"module":{"name":"nginx","stream":"1.24"},
+        "packages":[{"version":"1.24.0","release":"1.module_el9.3.0+90+aaaa1111.alma.1"}]}}]"#;
+
+    #[test]
+    fn the_streams_of_the_alma_module_builds_are_read() {
+        let builds = alma_module_builds(ALMA.as_bytes()).unwrap();
+        assert!(builds.built_for("1.22.1-3.module_el9.2.0+44+f932b372.1.alma.1", "nginx:1.22"));
+        assert!(!builds.built_for("1.22.1-3.module_el9.2.0+44+f932b372.1.alma.1", "nginx:1.24"));
+        assert!(builds.built_for("1.24.0-1.module_el9.3.0+90+aaaa1111.alma.1", "nginx:1.24"));
+        assert!(!builds.built_for("5.1-1.el9", "nginx:1.22"));
+    }
+
+    #[test]
+    fn the_reduced_form_round_trips() {
+        let builds = alma_module_builds(ALMA.as_bytes()).unwrap();
+        let back = ModuleBuilds::from_reduced(&builds.to_reduced()).unwrap();
+        assert_eq!(back, builds);
+        assert!(ModuleBuilds::from_reduced(b"no-tab-here\n").is_none());
+        assert!(alma_module_builds(b"{}").is_err());
     }
 }

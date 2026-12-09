@@ -678,10 +678,11 @@ fn another_world(pkg: &PackageRef, fix: &Version, builds: Option<&ModuleBuilds>)
     if !pkg.in_module() {
         return true;
     }
-    // Rocky Linux's own build ids are read from its advisories (ADR-0035); with
-    // none loaded it falls back to the product line below.
+    // Rocky Linux's and AlmaLinux's own build ids are read from their advisories
+    // (ADR-0035, ADR-0036); with none loaded it falls back to the product line
+    // below.
     if matches!(pkg.ecosystem, Ecosystem::Rhel(_))
-        || (matches!(pkg.ecosystem, Ecosystem::Rocky(_)) && builds.is_some())
+        || (matches!(pkg.ecosystem, Ecosystem::Rocky(_) | Ecosystem::Alma(_)) && builds.is_some())
     {
         return !matches!(
             (&pkg.module_stream, builds),
