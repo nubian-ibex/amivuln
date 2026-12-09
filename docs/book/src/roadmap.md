@@ -191,7 +191,7 @@ Found while testing and not fixed yet.
   eight minutes on an interim Ubuntu desktop, and seconds afterwards. On that
   desktop `pending` is the worst case: its queries include every kernel
   source package (a dozen flavors of `linux`), whose answers can each take
-  tens of seconds, and a cold `pending` took about 9 minutes on 1.4.0.
+  tens of seconds, and a cold `pending` took about 9 minutes on 1.4.0. The time is the volume of kernel records OSV sends (about 520 KB each, no compression), not the program; the cache keeps them compressed since ADR-0034, so the disk cost is a ninth of what it was.
 
 ## After 1.0 (1.x), in rough order
 
