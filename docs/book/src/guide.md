@@ -566,8 +566,10 @@ later, RHEL 9 and later and their rebuilds: ADR-0037), so a host without `rpm`
 (Flatcar, for example) can scan it. An older image keeps its database in a
 format only `rpm` reads, and such a container is left unresolved (exit 3) on a
 host without it: run amivuln from a host that has it, or scan the container
-from inside another container of the same family. Findings are labeled with the
-container id, for example `web:nginx`.
+from inside another container of the same family. A host that is not a supported
+distribution (Flatcar) needs no `--distro` when the inputs are containers alone:
+each says what it is, and the first stands for the host in the report. Findings
+are labeled with the container id, for example `web:nginx`.
 
 ```bash
 amivuln --container web --container db --fail-on high
