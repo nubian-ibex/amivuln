@@ -300,6 +300,18 @@ pub(crate) fn parse_distro(s: &str) -> Result<Ecosystem, String> {
     }
 }
 
+/// Whether the only inputs are containers, which name their own distribution.
+fn containers_only(cli: &Cli, targets: &[String], all: bool) -> bool {
+    let g = &cli.global;
+    !g.container.is_empty()
+        && targets.is_empty()
+        && !all
+        && g.packages_from.is_none()
+        && g.sbom.is_none()
+        && !g.extras.flatpak
+        && !g.extras.kernel
+}
+
 pub(crate) fn host_ecosystem(g: &Global, env: &Env) -> Result<Ecosystem, String> {
     if let Some(d) = &g.distro {
         return parse_distro(d);
@@ -839,11 +851,18 @@ pub(crate) fn check_with(
         Ok(v) => v,
         Err(m) => return usage(err, &m),
     };
-    let eco = match host_ecosystem(&cli.global, env) {
+    let targets = expand_targets(cli, subcommand_targets);
+    // A run of containers alone does not need the host to be known: each says
+    // what it is. The first one then stands for the host in the report.
+    let mut unknown_host = None;
+    let mut eco = match host_ecosystem(&cli.global, env) {
         Ok(e) => e,
+        Err(m) if containers_only(cli, &targets, all) => {
+            unknown_host = Some(m);
+            Ecosystem::Gentoo
+        }
         Err(m) => return usage(err, &m),
     };
-    let targets = expand_targets(cli, subcommand_targets);
     if targets.is_empty()
         && !all
         && cli.global.packages_from.is_none()
@@ -870,6 +889,12 @@ pub(crate) fn check_with(
         Ok(v) => v,
         Err(m) => return usage(err, &m),
     };
+    if let Some(m) = unknown_host {
+        match resolved.first() {
+            Some((_, p)) => eco = p.ecosystem,
+            None => return usage(err, &m),
+        }
+    }
     let discovered = if mode.discovered {
         subcommand_targets
     } else {
@@ -1061,6 +1086,28 @@ fn mcp_cmd(cli: &Cli, env: &Env, stdout: &mut dyn Write, stderr: &mut dyn Write)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host that cannot be identified is only fatal when something is judged
+    /// by it: containers name their own distribution.
+    #[test]
+    fn only_containers_alone_do_not_need_a_known_host() {
+        let only = |args: &[&str]| {
+            let args: Vec<String> = std::iter::once("amivuln")
+                .chain(args.iter().copied())
+                .map(str::to_owned)
+                .collect();
+            let cli = parse(&args).unwrap();
+            let targets = expand_targets(&cli, &[]);
+            containers_only(&cli, &targets, false)
+        };
+        assert!(only(&["--container", "web"]));
+        assert!(only(&["--container", "web", "--container", "db"]));
+        assert!(!only(&["--package", "openssl", "--container", "web"]));
+        assert!(!only(&["--container", "web", "--kernel"]));
+        assert!(!only(&["--container", "web", "--packages-from", "list"]));
+        assert!(!only(&["--container", "web", "--sbom", "bom.json"]));
+        assert!(!only(&["--package", "openssl"]));
+    }
 
     fn missed(input: &str) -> amivuln_core::Unresolved {
         amivuln_core::Unresolved {
