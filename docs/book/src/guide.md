@@ -560,11 +560,13 @@ which never executes anything inside the container. CentOS Stream
 into the answer: a Fedora image is judged by the advisories of its own
 release, also on a Fedora host of another one. The packages are judged by the
 matching source (OSV
-for Debian, Ubuntu, Rocky, `AlmaLinux`, Red Hat Enterprise Linux (UBI included); the rpm database through the host
-`rpm` for Fedora-family containers, so a host without `rpm` (Flatcar, for
-example) leaves such a container unresolved (exit 3): run amivuln from a host
-that has it, or scan the container from inside another container of the same
-family. Findings are labeled with the
+for Debian, Ubuntu, Rocky, `AlmaLinux`, Red Hat Enterprise Linux (UBI included). The rpm database of a
+Fedora-family container is read by amivuln itself when it is sqlite (Fedora 36 and
+later, RHEL 9 and later and their rebuilds: ADR-0037), so a host without `rpm`
+(Flatcar, for example) can scan it. An older image keeps its database in a
+format only `rpm` reads, and such a container is left unresolved (exit 3) on a
+host without it: run amivuln from a host that has it, or scan the container
+from inside another container of the same family. Findings are labeled with the
 container id, for example `web:nginx`.
 
 ```bash

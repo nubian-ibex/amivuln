@@ -8,8 +8,9 @@
 //!
 //! - Debian and Ubuntu: `/var/lib/dpkg/status` (pure parser);
 //! - Alpine: `/lib/apk/db/installed` (pure parser);
-//! - Fedora, Rocky, `AlmaLinux`: the rpm database through the host `rpm`
-//!   (`--dbpath`), because the Berkeley format has no pure reader;
+//! - Fedora, Rocky, `AlmaLinux`: an sqlite rpm database is read here
+//!   (ADR-0037); any other format through the host `rpm` (`--dbpath`), because
+//!   the Berkeley format has no pure reader;
 //! - Arch: the pacman database through the host `pacman` (`--dbpath`).
 //!
 //! The container's `/etc/os-release` decides the ecosystem, so the host
@@ -437,6 +438,14 @@ fn read_packages(
             } else {
                 root.join("root/var/lib/rpm")
             };
+            // The sqlite database is read in this process, so a host with no
+            // `rpm` (Flatcar) can scan the image (ADR-0037). Any other form,
+            // or a file that cannot be read, is left to the host's `rpm`.
+            if let Ok(text) = crate::rpmdb::list(&db.join("rpmdb.sqlite"))
+                && let Ok(found) = crate::rpm::parse_installed(&text, eco)
+            {
+                return Ok(found);
+            }
             let dbpath = db.to_str().unwrap_or_default();
             let out = crate::rpm::run_query(runner, eco, &["--dbpath", dbpath, "-qa"], &[])
                 .map_err(|_| ContainerError::HostToolMissing("rpm".to_owned()))?;
@@ -1025,6 +1034,55 @@ mod extraction_tests {
         let found = packages(&rpm, eco, &dest).unwrap();
         assert_eq!(found[0].name, "bash");
         assert!(rpm.dbpath.lock().unwrap().ends_with("usr/lib/sysimage/rpm"));
+    }
+
+    /// A host without `rpm` (Flatcar) reads an image whose database is sqlite
+    /// (ADR-0037): the runner must not be asked at all.
+    #[test]
+    fn a_sqlite_rpm_database_is_read_without_rpm() {
+        struct NoRpm;
+        impl ProcessRunner for NoRpm {
+            fn run(
+                &self,
+                program: Program,
+                _: &[&str],
+            ) -> Result<ProcessOutput, amivuln_core::ProcessError> {
+                Err(amivuln_core::ProcessError::NotInstalled(program))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("root/usr/lib/sysimage/rpm");
+        std::fs::create_dir_all(&db).unwrap();
+        let conn = rusqlite::Connection::open(db.join("rpmdb.sqlite")).unwrap();
+        conn.execute_batch("CREATE TABLE Packages (hnum INTEGER PRIMARY KEY, blob BLOB)")
+            .unwrap();
+        // The header of bash 5.2.37-1.fc44: name, version, release, arch.
+        let mut index = Vec::new();
+        let mut store = Vec::new();
+        for (tag, value) in [
+            (1000u32, "bash"),
+            (1001, "5.2.37"),
+            (1002, "1.fc44"),
+            (1022, "x86_64"),
+        ] {
+            index.extend([tag, 6, u32::try_from(store.len()).unwrap(), 1]);
+            store.extend(value.as_bytes());
+            store.push(0);
+        }
+        let mut blob = Vec::new();
+        blob.extend(u32::try_from(index.len() / 4).unwrap().to_be_bytes());
+        blob.extend(u32::try_from(store.len()).unwrap().to_be_bytes());
+        for word in index {
+            blob.extend(word.to_be_bytes());
+        }
+        blob.extend(store);
+        conn.execute("INSERT INTO Packages VALUES (1, ?1)", [blob])
+            .unwrap();
+        drop(conn);
+        let found = packages(&NoRpm, Ecosystem::Fedora(44), dir.path()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "bash");
+        assert_eq!(found[0].version.to_string(), "5.2.37-1.fc44");
     }
 
     #[test]

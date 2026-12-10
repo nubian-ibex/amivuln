@@ -19,6 +19,7 @@ mod pacman;
 mod portage;
 mod restart;
 mod rpm;
+mod rpmdb;
 pub mod strings;
 mod system;
 mod target;

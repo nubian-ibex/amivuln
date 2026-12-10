@@ -19,6 +19,7 @@ serde_json = "1.0.154"
 tar = { workspace = true }
 amivuln-core = { path = "../amivuln-core", version = "1.7.0" }
 amivuln-version = { path = "../amivuln-version", version = "1.7.0" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 thiserror = "2.0.21"
 
 [dev-dependencies]
