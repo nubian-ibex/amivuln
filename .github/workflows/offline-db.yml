@@ -148,6 +148,10 @@ jobs:
       - name: Publish to the nightly release
         run: |
           gh release delete offline-db --yes --cleanup-tag || true
-          gh release create offline-db --title "Offline database (nightly)" \
+          gh release create offline-db --latest=false --title "Offline database (nightly)" \
             --notes "Built $(date -u +%Y-%m-%dT%H:%M:%SZ). Verify with contrib/offline-db/amivuln.pub before use."
           gh release upload offline-db signed/*.tar.zst signed/*.tar.zst.minisig signed/*.sha256 SHA256SUMS SHA256SUMS.sigstore.json offline-db.intoto.jsonl signed/*.manifest.txt
+      # The install instructions download from releases/latest, which this
+      # release must never take over.
+      - name: Check the latest download link
+        run: curl -fsSIL -o /dev/null "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/amivuln-x86_64-unknown-linux-musl.tar.zst"
