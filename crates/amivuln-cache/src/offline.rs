@@ -653,7 +653,8 @@ mod tests {
         let json = serde_json::to_vec(&manifest).unwrap();
 
         // Sign the manifest bytes with the reference minisign implementation.
-        let kp = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let kp = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
         let sig = minisign::sign(Some(&kp.pk), &kp.sk, &json[..], None, None).unwrap();
 
         let pubkey_file = dir.path().join("key.pub");
