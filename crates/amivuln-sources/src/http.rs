@@ -72,6 +72,24 @@ pub enum HttpError {
     CircuitOpen(String),
 }
 
+/// Why the answer to a request could not be taken.
+enum Unread {
+    /// Asking again would end the same way.
+    Final(HttpError),
+    /// The transfer broke off in the body: as retriable as one that never got
+    /// an answer.
+    Cut(reqwest::Error),
+}
+
+impl From<Unread> for HttpError {
+    fn from(unread: Unread) -> Self {
+        match unread {
+            Unread::Final(e) => e,
+            Unread::Cut(e) => map_error(e),
+        }
+    }
+}
+
 /// A secret sent in a header with the requests to one origin (an API key). It
 /// never shows in `Debug` output.
 #[derive(Clone)]
@@ -397,12 +415,13 @@ impl HttpClient {
         }
     }
 
-    async fn execute(
+    async fn execute<T, R: Future<Output = Result<T, Unread>>>(
         &self,
         url: &str,
         query: bool,
         build: impl Fn(&Client, &Url) -> reqwest::RequestBuilder,
-    ) -> Result<reqwest::Response, HttpError> {
+        read: impl Fn(reqwest::Response) -> R,
+    ) -> Result<T, HttpError> {
         let host = Self::endpoint(url);
         // A parsed scheme is the check the security analysis can follow: the
         // request is built from the URL that passed it, never from the
@@ -443,76 +462,69 @@ impl HttpClient {
                     Ok((request, transport)) => (request, transport),
                     Err(e) => return Err(HttpError::Network(error_chain(&e))),
                 };
-            match self.dispatch(transport, request).await {
+            let failure = match self.dispatch(transport, request).await {
                 Ok(response) => {
                     let status = response.status();
-                    let retry_after = if status == StatusCode::TOO_MANY_REQUESTS {
-                        Some(
-                            response
-                                .headers()
-                                .get(RETRY_AFTER)
-                                .and_then(|v| v.to_str().ok())
-                                .and_then(|v| v.trim().parse::<u64>().ok()),
-                        )
-                    } else if status.is_server_error() {
-                        Some(None)
-                    } else {
-                        // Answered correctly: the circuit stays closed and
-                        // the caller maps the status (200, 304, an error).
-                        self.record(&endpoint, true);
-                        // The transport for secrets hands back a redirect it
-                        // would not follow.
-                        if transport == Transport::OnOrigin
-                            && status.is_redirection()
-                            && status != StatusCode::NOT_MODIFIED
-                            && response.headers().contains_key(LOCATION)
-                        {
-                            return Err(HttpError::Refused(
-                                "a redirect to another origin was not followed: the request carries a secret"
-                                    .to_owned(),
-                            ));
+                    let limited = status == StatusCode::TOO_MANY_REQUESTS;
+                    if limited || status.is_server_error() {
+                        let retry_after = limited.then(|| retry_after_seconds(&response));
+                        let retry_after = retry_after.flatten();
+                        match policy.next(attempt, retry_after, jitter(url.as_str(), attempt + 1)) {
+                            Next::Wait(wait) => {
+                                tokio::time::sleep(wait).await;
+                                attempt += 1;
+                                continue;
+                            }
+                            Next::GiveUp => {
+                                // One failing call is one breaker failure, no
+                                // matter how many attempts it took.
+                                self.record(&endpoint, false);
+                                return Err(if limited {
+                                    HttpError::RateLimited(retry_after)
+                                } else {
+                                    HttpError::Server(status.as_u16())
+                                });
+                            }
                         }
-                        return Ok(response);
-                    };
-                    match policy.next(
-                        attempt,
-                        retry_after.flatten(),
-                        jitter(url.as_str(), attempt + 1),
-                    ) {
-                        Next::Wait(wait) => {
-                            tokio::time::sleep(wait).await;
-                            attempt += 1;
-                        }
-                        Next::GiveUp => {
-                            // One failing call is one breaker failure, no
-                            // matter how many attempts it took.
-                            self.record(&endpoint, false);
-                            return Err(if status == StatusCode::TOO_MANY_REQUESTS {
-                                HttpError::RateLimited(retry_after.unwrap_or_default())
-                            } else {
-                                HttpError::Server(status.as_u16())
-                            });
-                        }
+                    }
+                    // Answered correctly: the circuit stays closed and the
+                    // caller maps the status (200, 304, an error).
+                    self.record(&endpoint, true);
+                    // The transport for secrets hands back a redirect it
+                    // would not follow.
+                    if transport == Transport::OnOrigin
+                        && status.is_redirection()
+                        && status != StatusCode::NOT_MODIFIED
+                        && response.headers().contains_key(LOCATION)
+                    {
+                        return Err(HttpError::Refused(
+                            "a redirect to another origin was not followed: the request carries a secret"
+                                .to_owned(),
+                        ));
+                    }
+                    match read(response).await {
+                        Ok(taken) => return Ok(taken),
+                        Err(Unread::Final(e)) => return Err(e),
+                        Err(Unread::Cut(e)) => e,
                     }
                 }
-                Err(e) => {
-                    let mut policy = policy;
-                    // The server would work as long again on the same query.
-                    if slow_query(query, &e) {
-                        policy.retries = policy.retries.min(1);
+                Err(e) => e,
+            };
+            // The server would work as long again on the same query.
+            let slow = slow_query(query, &failure);
+            if slow {
+                policy.retries = policy.retries.min(1);
+            }
+            match policy.next(attempt, None, jitter(url.as_str(), attempt + 1)) {
+                Next::Wait(wait) => {
+                    tokio::time::sleep(wait).await;
+                    attempt += 1;
+                }
+                Next::GiveUp => {
+                    if !slow {
+                        self.record(&endpoint, false);
                     }
-                    match policy.next(attempt, None, jitter(url.as_str(), attempt + 1)) {
-                        Next::Wait(wait) => {
-                            tokio::time::sleep(wait).await;
-                            attempt += 1;
-                        }
-                        Next::GiveUp => {
-                            if !slow_query(query, &e) {
-                                self.record(&endpoint, false);
-                            }
-                            return Err(map_error(e));
-                        }
-                    }
+                    return Err(map_error(failure));
                 }
             }
         }
@@ -526,16 +538,19 @@ impl HttpClient {
     /// See [`HttpError`].
     pub async fn post_query(&self, url: &str, body: &str) -> Result<Response, HttpError> {
         let limit = self.config.timeout.max(self.config.query_timeout);
-        let response = self
-            .execute(url, true, |client, checked| {
+        self.execute(
+            url,
+            true,
+            |client, checked| {
                 client
                     .post(checked.as_str())
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .timeout(limit)
                     .body(body.to_owned())
-            })
-            .await?;
-        Self::finish(response, self.config.max_body).await
+            },
+            |response| Self::finish(response, self.config.max_body),
+        )
+        .await
     }
 
     /// POST `body` as `application/json`, optionally with a bearer token.
@@ -550,19 +565,25 @@ impl HttpClient {
         bearer: Option<&str>,
     ) -> Result<Response, HttpError> {
         let response = self
-            .execute(url, false, |client, checked| {
-                let req = client
-                    .post(checked.as_str())
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .body(body.to_owned());
-                if let Some(token) = bearer {
-                    req.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-                } else {
-                    req
-                }
-            })
+            .execute(
+                url,
+                false,
+                |client, checked| {
+                    let req = client
+                        .post(checked.as_str())
+                        .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .body(body.to_owned());
+                    if let Some(token) = bearer {
+                        req.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+                    } else {
+                        req
+                    }
+                },
+                |response| std::future::ready(Ok(response)),
+            )
             .await?;
-        Self::finish(response, self.config.max_body).await
+        // Answered means delivered: a body cut short does not send it again.
+        Ok(Self::finish(response, self.config.max_body).await?)
     }
 
     /// GET `url`, optionally conditional on `validators`.
@@ -572,8 +593,10 @@ impl HttpClient {
     /// See [`HttpError`]. 429 and 5xx are reported as such so callers can fall
     /// back to cached data.
     pub async fn get(&self, url: &str, validators: &Validators) -> Result<Response, HttpError> {
-        let response = self
-            .execute(url, false, |client, checked| {
+        self.execute(
+            url,
+            false,
+            |client, checked| {
                 let mut req = client.get(checked.as_str());
                 if let Some(etag) = &validators.etag {
                     req = req.header(IF_NONE_MATCH, etag);
@@ -582,9 +605,10 @@ impl HttpClient {
                     req = req.header(IF_MODIFIED_SINCE, lm);
                 }
                 req
-            })
-            .await?;
-        Self::finish(response, self.config.max_body).await
+            },
+            |response| Self::finish(response, self.config.max_body),
+        )
+        .await
     }
 
     /// Streams `url` into `out`, with the usual checks. Returns the byte count.
@@ -597,9 +621,12 @@ impl HttpClient {
         // the client waits.
         let limit = self.config.timeout.max(DOWNLOAD_TIMEOUT);
         let response = self
-            .execute(url, false, |client, checked| {
-                client.get(checked.clone()).timeout(limit)
-            })
+            .execute(
+                url,
+                false,
+                |client, checked| client.get(checked.clone()).timeout(limit),
+                |response| std::future::ready(Ok(response)),
+            )
             .await?;
         if !response.status().is_success() {
             return Err(HttpError::Status(response.status().as_u16()));
@@ -624,21 +651,17 @@ impl HttpClient {
     }
 
     /// Shared response handling: status mapping and the body cap.
-    async fn finish(mut resp: reqwest::Response, max_body: usize) -> Result<Response, HttpError> {
+    async fn finish(mut resp: reqwest::Response, max_body: usize) -> Result<Response, Unread> {
         let status = resp.status();
         match status {
             StatusCode::NOT_MODIFIED => return Ok(Response::NotModified),
             StatusCode::TOO_MANY_REQUESTS => {
-                let secs = resp
-                    .headers()
-                    .get(RETRY_AFTER)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.trim().parse().ok());
-                return Err(HttpError::RateLimited(secs));
+                let secs = retry_after_seconds(&resp);
+                return Err(Unread::Final(HttpError::RateLimited(secs)));
             }
-            s if s.is_server_error() => return Err(HttpError::Server(s.as_u16())),
+            s if s.is_server_error() => return Err(Unread::Final(HttpError::Server(s.as_u16()))),
             StatusCode::OK => {}
-            s => return Err(HttpError::Status(s.as_u16())),
+            s => return Err(Unread::Final(HttpError::Status(s.as_u16()))),
         }
 
         let header = |name| {
@@ -656,12 +679,12 @@ impl HttpClient {
             .content_length()
             .is_some_and(|n| usize::try_from(n).map_or(true, |n| n > max_body))
         {
-            return Err(HttpError::TooLarge(max_body));
+            return Err(Unread::Final(HttpError::TooLarge(max_body)));
         }
         let mut body = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(map_error)? {
+        while let Some(chunk) = resp.chunk().await.map_err(Unread::Cut)? {
             if body.len() + chunk.len() > max_body {
-                return Err(HttpError::TooLarge(max_body));
+                return Err(Unread::Final(HttpError::TooLarge(max_body)));
             }
             body.extend_from_slice(&chunk);
         }
@@ -672,6 +695,12 @@ impl HttpClient {
         })
     }
 }
+/// The `Retry-After` of a response, when given in seconds.
+fn retry_after_seconds(response: &reqwest::Response) -> Option<u64> {
+    let value = response.headers().get(RETRY_AFTER)?;
+    value.to_str().ok()?.trim().parse().ok()
+}
+
 /// A deterministic per-URL jitter (per mille of the delay to subtract), so
 /// clients that failed together spread out without another dependency.
 fn jitter(url: &str, salt: u32) -> u64 {
@@ -821,6 +850,8 @@ mod tests {
 
 #[cfg(test)]
 mod resilience_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1320,6 +1351,82 @@ mod resilience_tests {
         let r = client.post_query(&url, "{}").await;
         assert_eq!(r, Err(HttpError::Timeout));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Serves a URL whose first `cut` answers stop halfway through the body and
+    /// stay open, and whose later ones are whole. Returns it with the number of
+    /// requests taken.
+    fn stalling_body(cut: usize) -> (String, std::sync::Arc<AtomicUsize>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        let taken = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = taken.clone();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]).unwrap();
+                let whole = count.fetch_add(1, Ordering::SeqCst) >= cut;
+                let body = if whole { "whole" } else { "who" };
+                let answer = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close";
+                let _ = write!(stream, "{answer}\r\n\r\n{body}");
+                held.push(stream);
+            }
+        });
+        (url, taken)
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stops_arriving_is_asked_again() {
+        let (url, taken) = stalling_body(1);
+        let client = HttpClient::new(HttpConfig {
+            timeout: Duration::from_millis(200),
+            ..fast()
+        })
+        .unwrap();
+        let r = client.get(&url, &Validators::default()).await;
+        assert!(
+            matches!(&r, Ok(Response::Fresh { body, .. }) if body == b"whole"),
+            "{r:?}"
+        );
+        assert_eq!(taken.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_body_that_never_arrives_spends_the_retry_budget() {
+        let (url, taken) = stalling_body(usize::MAX);
+        let client = HttpClient::new(HttpConfig {
+            timeout: Duration::from_millis(100),
+            ..fast()
+        })
+        .unwrap();
+        let r = client.get(&url, &Validators::default()).await;
+        assert_eq!(r, Err(HttpError::Timeout));
+        assert_eq!(taken.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_query_cut_in_its_body_is_repeated_once() {
+        let (url, taken) = stalling_body(usize::MAX);
+        let client = HttpClient::new(short_queries()).unwrap();
+        let r = client.post_query(&url, "{}").await;
+        assert_eq!(r, Err(HttpError::Timeout));
+        assert_eq!(taken.load(Ordering::SeqCst), 2);
+    }
+
+    /// The server has taken the message once it answers: it is not sent again.
+    #[tokio::test]
+    async fn a_delivery_cut_in_its_body_is_not_sent_again() {
+        let (url, taken) = stalling_body(usize::MAX);
+        let client = HttpClient::new(HttpConfig {
+            timeout: Duration::from_millis(100),
+            ..fast()
+        })
+        .unwrap();
+        let r = client.post_bearer(&url, "{}", None).await;
+        assert_eq!(r, Err(HttpError::Timeout));
+        assert_eq!(taken.load(Ordering::SeqCst), 1);
     }
 
     #[test]
