@@ -252,15 +252,18 @@ pub(super) async fn fetch_advisories(
             ids.len()
         ));
     }
-    // `buffered` keeps the order of `ids`, so the output stays deterministic.
-    let results: Vec<_> = futures_util::stream::iter(ids.iter().take(MAX_OSV_ADVISORIES))
-        .map(|id| fetch_advisory(f, base, osv_eco, id))
-        .buffered(ADVISORY_PARALLEL)
-        .collect()
-        .await;
+    // Taken as they arrive, so a slow record does not hold back the next
+    // requests, then put back in the order of `ids` for a deterministic output.
+    let mut results: Vec<_> =
+        futures_util::stream::iter(ids.iter().take(MAX_OSV_ADVISORIES).enumerate())
+            .map(|(i, id)| async move { (i, fetch_advisory(f, base, osv_eco, id).await) })
+            .buffer_unordered(ADVISORY_PARALLEL)
+            .collect()
+            .await;
+    results.sort_by_key(|(i, _)| *i);
     let mut entries = Vec::new();
     let mut age = Duration::ZERO;
-    for (mut got, s, a) in results {
+    for (_, (mut got, s, a)) in results {
         entries.append(&mut got);
         status = worse(status, s);
         age = age.max(a);
@@ -297,14 +300,17 @@ async fn rate_ubuntu_findings(
             unrated.len()
         ));
     }
-    let results: Vec<_> = futures_util::stream::iter(unrated.into_iter().take(MAX_OSV_ADVISORIES))
-        .map(|cve| async move {
-            let rating = fetch_ubuntu_priority(f, base, &cve).await;
-            (cve, rating)
-        })
-        .buffered(ADVISORY_PARALLEL)
-        .collect()
-        .await;
+    let mut results: Vec<_> =
+        futures_util::stream::iter(unrated.into_iter().take(MAX_OSV_ADVISORIES))
+            .map(|cve| async move {
+                let rating = fetch_ubuntu_priority(f, base, &cve).await;
+                (cve, rating)
+            })
+            .buffer_unordered(ADVISORY_PARALLEL)
+            .collect()
+            .await;
+    // In CVE order, whatever order they arrived in.
+    results.sort_by(|(a, _), (b, _)| a.cmp(b));
     let mut age = Duration::ZERO;
     for (cve, rating) in results {
         match rating {
@@ -697,6 +703,21 @@ pub(super) async fn load_osv(
     packages: &[(String, PackageRef)],
     own_pass: bool,
 ) -> (Option<DistroData>, SourceReport) {
+    // A cold run caches thousands of documents, and one commit each would
+    // cost more than some of the requests (ADR-0041).
+    f.cache.start_batch();
+    let loaded = load_batched(f, cfg, packages, own_pass).await;
+    // A cache write that fails only costs the next run a request.
+    let _ = f.cache.end_batch();
+    loaded
+}
+
+async fn load_batched(
+    f: &Fetcher<'_>,
+    cfg: &Config,
+    packages: &[(String, PackageRef)],
+    own_pass: bool,
+) -> (Option<DistroData>, SourceReport) {
     // A language-only pass reads `sources.osv`; a distro pass reads
     // `sources.distro`, which doubles as the OSV endpoint on OSV distros.
     let (required, url_override) = if own_pass {
@@ -1008,6 +1029,14 @@ mod tests {
     /// empty cache. Returns how many advisory entries each package got, and
     /// the status of the source.
     async fn load(server: &MockServer, names: &[&str]) -> (Vec<usize>, SourceStatus) {
+        load_with(server, names, &Cache::in_memory().unwrap()).await
+    }
+
+    async fn load_with(
+        server: &MockServer,
+        names: &[&str],
+        cache: &Cache,
+    ) -> (Vec<usize>, SourceStatus) {
         let packages: Vec<(String, PackageRef)> = names
             .iter()
             .map(|name| {
@@ -1029,10 +1058,9 @@ mod tests {
         let mut cfg = Config::default();
         cfg.sources.distro.url = Some(server.uri());
         let http = short_limits();
-        let cache = Cache::in_memory().unwrap();
         let f = Fetcher {
             http: &http,
-            cache: &cache,
+            cache,
             now: 500,
             policy: CachePolicy {
                 ttl: 100,
@@ -1048,6 +1076,72 @@ mod tests {
         };
         let found = per_package.iter().map(|d| d.entries().len()).collect();
         (found, report.status)
+    }
+
+    /// One slow record must not keep the others waiting for it, and the
+    /// entries still come in the order of the ids.
+    #[tokio::test]
+    async fn a_slow_advisory_does_not_hold_back_the_rest() {
+        let server = MockServer::start().await;
+        let ids: Vec<String> = (1..=20)
+            .map(|n| format!("DEBIAN-CVE-2099-{n:04}"))
+            .collect();
+        for (n, id) in ids.iter().enumerate() {
+            let answer = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": id, "upstream": [id.trim_start_matches("DEBIAN-")]
+            }));
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/vulns/{id}")))
+                .respond_with(if n == 0 {
+                    answer.set_delay(Duration::from_secs(3))
+                } else {
+                    answer
+                })
+                .mount(&server)
+                .await;
+        }
+        let http = HttpClient::new(HttpConfig {
+            allow_insecure: true,
+            ..HttpConfig::default()
+        })
+        .unwrap();
+        let cache = Cache::in_memory().unwrap();
+        let f = Fetcher {
+            http: &http,
+            cache: &cache,
+            now: 500,
+            policy: CachePolicy {
+                ttl: 100,
+                stale_max_age: 1000,
+            },
+            offline: false,
+            offline_db: None,
+            nvd_http: None,
+        };
+        let base = server.uri();
+        let asked_early = async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            server.received_requests().await.unwrap().len()
+        };
+        let ((entries, status, _), early) =
+            tokio::join!(fetch_advisories(&f, &base, "Debian:12", &ids), asked_early);
+        assert_eq!(status, SourceStatus::Ok);
+        assert_eq!(early, ids.len());
+        let order: Vec<&str> = entries.iter().map(|e| e.advisory.as_str()).collect();
+        assert_eq!(order, ids);
+    }
+
+    /// The writes of a load are on disk once it returns.
+    #[tokio::test]
+    async fn a_load_leaves_its_answers_in_the_cache_file() {
+        let server = partly_silent("no-such-name", false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path_of_cache = dir.path().join("cache.sqlite");
+        let cache = Cache::open(&path_of_cache).unwrap();
+        let (found, status) = load_with(&server, &["openssl", "curl"], &cache).await;
+        assert_eq!((found, status), (vec![1, 1], SourceStatus::Ok));
+        let other = Cache::open(&path_of_cache).unwrap();
+        assert_eq!(other.info().unwrap().entries, 4);
     }
 
     /// Requests the server got, queries first.
