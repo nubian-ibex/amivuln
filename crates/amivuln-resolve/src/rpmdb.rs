@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: 2026 amivuln contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The installed packages of an `rpmdb.sqlite`, read without `rpm` (ADR-0037).
+//! The installed packages of an rpm database, read without `rpm`.
 //!
-//! The database of Fedora 36 and later, RHEL 9 and later and their rebuilds
-//! keeps one row per package: the package's header, in rpm's binary form. Only
-//! seven tags are read from it. The file comes out of a container image, so
-//! every length and offset in it is checked and nothing in it is trusted.
+//! Both forms keep one header per package, in rpm's binary form: a row of
+//! `rpmdb.sqlite` on Fedora 36 and later, RHEL 9 and later and their rebuilds
+//! (ADR-0037), and a record of the Berkeley DB `Packages` file on RHEL 8 and
+//! its rebuilds (ADR-0038). Only seven tags are read from it. The file comes
+//! out of a container image, so every length and offset in it is checked and
+//! nothing in it is trusted.
 
+use std::io::Read;
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags};
@@ -41,6 +44,18 @@ pub(crate) enum RpmDbError {
     /// The database has more packages than any image has.
     #[error("the database lists too many packages")]
     TooMany,
+    /// The Berkeley DB file is not in the form rpm writes.
+    #[error("the Berkeley DB database is not readable: {0}")]
+    Bdb(&'static str),
+    /// The file cannot be opened.
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+}
+
+impl From<&'static str> for RpmDbError {
+    fn from(why: &'static str) -> Self {
+        Self::Bdb(why)
+    }
 }
 
 fn be32(bytes: &[u8], at: usize) -> Option<u32> {
@@ -149,6 +164,37 @@ pub(crate) fn list(path: &Path) -> Result<String, RpmDbError> {
         out.push_str(&line_of(&blob)?);
         out.push('\n');
     }
+    Ok(out)
+}
+
+/// Largest Berkeley DB file read; the export already bounds each file.
+const MAX_BDB: u64 = 512 * 1024 * 1024;
+
+/// Every package of the Berkeley DB `Packages` file at `path`, one `rpm -qa`
+/// line each.
+///
+/// # Errors
+///
+/// As [`list`].
+pub(crate) fn list_bdb(path: &Path) -> Result<String, RpmDbError> {
+    let mut data = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_BDB + 1)
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > MAX_BDB {
+        return Err(RpmDbError::Bdb("it is too large"));
+    }
+    let mut out = String::new();
+    let mut count = 0usize;
+    crate::bdb::headers(&data, |blob| {
+        count += 1;
+        if count > MAX_PACKAGES {
+            return Err(RpmDbError::TooMany);
+        }
+        out.push_str(&line_of(blob)?);
+        out.push('\n');
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -270,5 +316,28 @@ mod tests {
         );
         assert!(list(&dir.path().join("missing.sqlite")).is_err());
         assert!(!dir.path().join("rpmdb.sqlite-journal").exists());
+    }
+
+    #[test]
+    fn the_records_of_a_berkeley_database_are_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Packages");
+        let blob = header(
+            Some(2),
+            &[
+                (NAME, "bash"),
+                (VERSION, "4.4"),
+                (RELEASE, "1.el8"),
+                (ARCH, "x"),
+            ],
+        );
+        std::fs::write(&path, crate::bdb::tests::database(&[blob], false)).unwrap();
+        assert_eq!(
+            list_bdb(&path).unwrap(),
+            "2\tbash\t4.4\t1.el8\tx\t(none)\t(none)\n"
+        );
+        assert!(list_bdb(&dir.path().join("missing")).is_err());
+        std::fs::write(&path, b"not a database at all, long enough to read").unwrap();
+        assert!(list_bdb(&path).is_err());
     }
 }

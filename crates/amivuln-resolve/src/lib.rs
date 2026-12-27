@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod apk;
+mod bdb;
 mod build;
 pub mod container;
 mod distro;
