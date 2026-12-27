@@ -300,6 +300,15 @@ pub(crate) fn parse_distro(s: &str) -> Result<Ecosystem, String> {
     }
 }
 
+/// Says why each input was not read, when none was.
+fn unread(err: &mut dyn Write, unresolved: &[Unresolved]) -> ExitCode {
+    for u in unresolved {
+        let message = format!("{}: {}", u.input, u.reason);
+        say(err, &tr_args("error.line", &[("message", &message)]));
+    }
+    ExitCode::TargetNotResolved
+}
+
 /// Whether the only inputs are containers, which name their own distribution.
 fn containers_only(cli: &Cli, targets: &[String], all: bool) -> bool {
     let g = &cli.global;
@@ -893,13 +902,7 @@ pub(crate) fn check_with(
         match resolved.first() {
             Some((_, p)) => eco = p.ecosystem,
             // Nothing was read: what failed is the containers, not the host.
-            None if !unresolved.is_empty() => {
-                for u in &unresolved {
-                    let message = format!("{}: {}", u.input, u.reason);
-                    say(err, &tr_args("error.line", &[("message", &message)]));
-                }
-                return ExitCode::TargetNotResolved;
-            }
+            None if !unresolved.is_empty() => return unread(err, &unresolved),
             None => return usage(err, &m),
         }
     }
