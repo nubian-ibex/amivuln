@@ -417,6 +417,20 @@ run above: RHEL's OpenSSL rebase (73 on AlmaLinux OpenSSL, fixes "in" 3.5.x for
 code 3.2.2 does not have) and disagreements between a distribution and
 upstream (16 on AlmaLinux curl).
 
+### Ubuntu again, after ADR-0042
+
+The same three targets, truth and day, with an image built the same way and
+amivuln built from the change that reports these as unverified.
+
+| Target (positives) | before | after | Grype |
+| --- | --- | --- | --- |
+| Ubuntu curl (44) | 41/22/3 | 40/4/4 | 40/4/4 |
+| Ubuntu OpenSSL (48) | 48/29/0 | 48/2/0 | 48/2/0 |
+| Ubuntu glibc (42) | 41/1/1 | 40/1/2 | 40/0/2 |
+
+With the other targets unchanged, amivuln totals 265/98/64 on the nine. The
+two true positives that move are unverified, not gone.
+
 ### amivuln false negatives
 
 - **Alpine, 50 of 62: a data limit, but amivuln says "complete".** Alpine's

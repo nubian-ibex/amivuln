@@ -4568,8 +4568,6 @@ async fn noticed_ubuntu_rated(
         })))
         .mount(&server)
         .await;
-    // As recorded for `UBUNTU-CVE-2026-107708`: the priority, and no entry for
-    // the release asked about.
     Mock::given(method("GET"))
         .and(path("/v1/vulns/UBUNTU-CVE-2026-0001"))
         .respond_with(record)
@@ -4594,7 +4592,7 @@ fn cve_record(extra: &serde_json::Value) -> ResponseTemplate {
         "upstream": ["CVE-2026-0001"],
         "severity": [{"type": "Ubuntu", "score": "medium"}],
         "affected": [{
-            "package": {"name": "openssl", "ecosystem": "Ubuntu:99.04"},
+            "package": {"name": "openssl", "ecosystem": "Ubuntu:98.10"},
             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0.5-1"}]}]
         }]
     });
@@ -4626,6 +4624,38 @@ async fn a_notice_alone_takes_the_priority_of_the_ubuntu_cve_record() {
         .filter(|r| r.url.path() == "/v1/vulns/UBUNTU-CVE-2026-0001")
         .count();
     assert_eq!(records, 1);
+}
+
+/// A notice covers several releases and names the CVEs of all of them. As for
+/// `UBUNTU-CVE-2026-107708`, a CVE record without the release says the notice
+/// alone cannot tell, so the CVE is not counted as affected (ADR-0042).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cve_whose_record_leaves_the_release_out_is_unverified() {
+    for (ecosystem, name, unverified) in [
+        ("Ubuntu:99.04", "openssl", true),
+        ("Ubuntu:98.10", "curl", true),
+        // Fixed through Ubuntu Pro is still a word about the release.
+        ("Ubuntu:Pro:98.10:LTS", "openssl", false),
+    ] {
+        let record = cve_record(&serde_json::json!({"affected": [{
+            "package": {"name": name, "ecosystem": ecosystem},
+        }]}));
+        let (_server, home) = noticed_ubuntu(record).await;
+        let (code, v) = ask_ubuntu(&home, "ubuntu:98.10", "openssl@1.0-1").await;
+        assert_eq!(code, Some(0), "{v}");
+        let target = &v["targets"][0];
+        let (list, empty) = if unverified {
+            ("unverified", "findings")
+        } else {
+            ("findings", "unverified")
+        };
+        assert_eq!(
+            target[list][0]["id"], "CVE-2026-0001",
+            "{ecosystem} {name}: {v}"
+        );
+        assert_eq!(target[list][0]["severity"], "medium", "{v}");
+        assert_eq!(target[empty], serde_json::json!([]), "{v}");
+    }
 }
 
 /// A CVSS 4 vector is the last resort: the record is still read, and Ubuntu's
