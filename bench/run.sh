@@ -3,19 +3,23 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
 # One-target benchmark: scans one container image with amivuln, Grype, Trivy
-# and (when it can get its data) cve-bin-tool, keeps the CVE ids reported for
-# the packages of one source package, times each tool and counts true
-# positives, false positives and false negatives against a ground-truth file.
+# and cve-bin-tool, keeps the CVE ids reported for the packages of one source
+# package, times each tool and scores the ids against a ground-truth file.
 #
-# usage: bench/run.sh IMAGE TRUTH_FILE OUT_DIR [PKGS]
+# usage: bench/run.sh IMAGE TRUTH_FILE OUT_DIR [PKGS] [PRODUCTS]
 #   IMAGE       a container image, for example docker.io/library/debian:12.0
-#   TRUTH_FILE  TSV: CVE, class, fixed, urgency; classes starting with
-#               "affected" are the truth (see bench/truth)
+#   TRUTH_FILE  TSV: CVE, class, ... (see bench/truth). Classes starting with
+#               "affected" are the positives, "not-built" is neither, every
+#               other class is a negative
 #   PKGS        comma-separated binary packages of the target source package
 #               (default: libc6,libc-bin)
+#   PRODUCTS    comma-separated cve-bin-tool products of the same code
+#               (default: glibc)
 # Needs podman, jq, GNU date and whichever tools are installed. A tool that is
 # missing or cannot run is reported, never scored as zero. Set RUNS to change
-# the number of timed runs (default 5, after one warm-up run).
+# the number of timed runs (default 5, after one warm-up run). Set CVE_BIN_TOOL
+# to a command that takes cve-bin-tool's arguments, for example a wrapper that
+# runs it in a container with OUT_DIR mounted at the same path.
 set -eu
 
 if [ "$#" -lt 3 ]; then
@@ -26,12 +30,18 @@ image=$1
 truth=$2
 out=$3
 pkgs=${4:-libc6,libc-bin}
+products=${5:-glibc}
+cve_bin_tool=${CVE_BIN_TOOL:-cve-bin-tool}
 runs=${RUNS:-5}
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
+rm -f "$out"/*.ids
 pkgs_json=$(printf '%s' "$pkgs" | jq -R 'split(",")')
 
-# The truth: CVE ids whose class starts with "affected".
-grep -v '^#' "$truth" | awk -F'\t' '$2 ~ /^affected/ {print $1}' | sort -u >"$out/truth.ids"
+# The truth: positives, neutral ids and every listed id.
+grep -v '^#' "$truth" | awk -F'\t' '$2 ~ /^affected/ {print $1}' | sort -u >"$out/truth.pos"
+grep -v '^#' "$truth" | awk -F'\t' '$2 == "not-built" {print $1}' | sort -u >"$out/truth.neutral"
+grep -v '^#' "$truth" | cut -f1 | sort -u >"$out/truth.all"
 
 cid=$(podman create -q "$image" true)
 trap 'podman rm -f "$cid" >/dev/null 2>&1 || true' EXIT
@@ -89,12 +99,18 @@ if command -v trivy >/dev/null 2>&1; then
 else
     echo "trivy skipped: not installed" >>"$out/times.txt"
 fi
-if command -v cve-bin-tool >/dev/null 2>&1; then
-    # cve-bin-tool matches the upstream version of a binary against NVD, so it
-    # is pointed at the library file, not the image.
-    lib=$(find "$out/rootfs" -name 'libc.so.6' | head -n 1)
-    if [ -n "$lib" ] && cve-bin-tool -f json -o "$out/cve-bin-tool.json" "$lib" >"$out/cve-bin-tool.err" 2>&1; then
-        jq -r '.[].cve_number' "$out/cve-bin-tool.json" | sort -u >"$out/cve-bin-tool.ids"
+if command -v "$cve_bin_tool" >/dev/null 2>&1; then
+    # cve-bin-tool reads the files, not the package database. It exits with the
+    # number of products that have CVEs, so the report decides success.
+    rm -f "$out/cve-bin-tool.json"
+    start=$(now_ms)
+    "$cve_bin_tool" --offline -f json -o "$out/cve-bin-tool.json" "$out/rootfs" >"$out/cve-bin-tool.err" 2>&1 || true
+    ms=$(($(now_ms) - start))
+    if [ -s "$out/cve-bin-tool.json" ]; then
+        echo "cve-bin-tool once_ms=$ms" >>"$out/times.txt"
+        jq -r --arg products "$products" \
+            '.[] | select(.product as $p | $products | split(",") | index($p)) | .cve_number' \
+            "$out/cve-bin-tool.json" | grep -E '^CVE-' | sort -u >"$out/cve-bin-tool.ids"
     else
         echo "cve-bin-tool could not run (see $out/cve-bin-tool.err)" >>"$out/times.txt"
     fi
@@ -102,15 +118,18 @@ else
     echo "cve-bin-tool skipped: not installed" >>"$out/times.txt"
 fi
 
-# TP: reported and in the truth. FP: reported, not in the truth. FN: in the
-# truth, not reported.
+# tp: reported positive. fp: reported negative. fn: positive not reported.
+# neutral: reported, not in this build. unlisted: reported, not in the truth.
 for ids in "$out"/*.ids; do
+    [ -e "$ids" ] || continue
     tool=$(basename "$ids" .ids)
-    [ "$tool" = truth ] && continue
-    tp=$(comm -12 "$ids" "$out/truth.ids" | wc -l)
-    fp=$(comm -23 "$ids" "$out/truth.ids" | wc -l)
-    fn=$(comm -13 "$ids" "$out/truth.ids" | wc -l)
-    echo "$tool reported=$(wc -l <"$ids") tp=$tp fp=$fp fn=$fn"
+    tp=$(comm -12 "$ids" "$out/truth.pos" | wc -l)
+    fn=$(comm -13 "$ids" "$out/truth.pos" | wc -l)
+    neutral=$(comm -12 "$ids" "$out/truth.neutral" | wc -l)
+    unlisted=$(comm -23 "$ids" "$out/truth.all" | wc -l)
+    reported=$(wc -l <"$ids")
+    fp=$((reported - tp - neutral - unlisted))
+    echo "$tool reported=$reported tp=$tp fp=$fp fn=$fn neutral=$neutral unlisted=$unlisted"
 done >"$out/summary.txt"
 
 cat "$out/times.txt" "$out/summary.txt"

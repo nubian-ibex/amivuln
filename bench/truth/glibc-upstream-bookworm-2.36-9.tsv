@@ -1,0 +1,23 @@
+# debian-glibc: glibc 2.36. Built by bench/truth/build.py.
+# Columns: CVE, class, evidence.
+CVE-2023-4527	affected	upstream range, no patch named
+CVE-2023-4806	affected	upstream range, no patch named
+CVE-2023-4911	affected	upstream range, no patch named
+CVE-2023-5156	out	2.36-9 lacks the CVE-2023-4806 backport that introduced it
+CVE-2023-6246	affected	upstream range, no patch named
+CVE-2023-6779	affected	upstream range, no patch named
+CVE-2023-6780	affected	upstream range, no patch named
+CVE-2023-25139	out	upstream range
+CVE-2024-2961	affected	upstream range, no patch named
+CVE-2024-33599	affected	upstream range, no patch named
+CVE-2024-33600	affected	upstream range, no patch named
+CVE-2024-33601	affected	upstream range, no patch named
+CVE-2024-33602	affected	upstream range, no patch named
+CVE-2025-0395	affected	upstream range, no patch named
+CVE-2025-4802	affected	upstream range, no patch named
+CVE-2025-5702	not-built	PowerPC only
+CVE-2025-5745	not-built	PowerPC only
+CVE-2025-8058	affected	upstream range, no patch named
+CVE-2025-15281	affected	upstream range, no patch named
+CVE-2026-0861	affected	upstream range, no patch named
+CVE-2026-0915	affected	upstream range, no patch named

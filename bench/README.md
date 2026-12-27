@@ -13,11 +13,14 @@ and false negatives (affecting CVEs not reported).
 2. Build the ground truth by hand in `truth/`: for each CVE the distribution
    tracker lists for that source package and release, whether the installed
    build is affected. The file records the source, the date and the rule.
-3. Run `bench/run.sh IMAGE TRUTH OUT [PKGS]`. It exports the image to a root
-   file system, runs each tool that is installed, keeps the CVE ids reported
-   for the packages of the target, and counts true positives, false positives
-   and false negatives against the truth. It also times each tool: one warm-up
-   run, then the median of `RUNS` runs (default 5).
+3. Run `bench/run.sh IMAGE TRUTH OUT [PKGS] [PRODUCTS]`. It exports the image
+   to a root file system, runs each tool that is installed, keeps the CVE ids
+   reported for the packages of the target and scores them: a reported CVE of
+   an `affected*` class is a true positive, of a `not-built` class neither,
+   of any other class a false positive; one the truth does not list is
+   counted as unlisted and not judged. It also times each tool: one warm-up
+   run, then the median of `RUNS` runs (default 5). cve-bin-tool is timed
+   once.
 4. Publish the tool versions, the distribution release and the date next to
    every number.
 
@@ -170,3 +173,145 @@ content is Red Hat's. The supported path, `oscap-podman` against a real
 RHEL machine, evaluates the same errata file amivuln reads (ADR-0014), so
 the comparison would be of engines, not of data; cve-bin-tool still needs
 the NVD feed.
+
+## Result (2026-12-27, truth from upstream and the source packages)
+
+Three source packages (curl, OpenSSL, glibc) on two images, with a truth that
+reads no security tracker, OVAL or errata feed, and with cve-bin-tool
+measured.
+
+- `docker.io/library/debian:12.0` (`sha256:60774985...`) with `curl`,
+  `ca-certificates` and `openssl` installed from
+  `snapshot.debian.org/archive/debian/20230612T000000Z`: curl 7.88.1-10,
+  OpenSSL 3.0.9-1, glibc 2.36-9.
+- `docker.io/library/rockylinux:9.3` (`sha256:d644d203...`), unmodified:
+  curl-minimal 7.76.1-26.el9_3.2.0.1, OpenSSL 3.0.7-24.el9, glibc
+  2.34-83.el9.7.
+
+### How the truth is built
+
+`bench/truth/build.py` takes every CVE the upstream project has published for
+the package (curl's `vuln.json`, the OpenSSL `secjson` records, glibc's
+`advisories/` directory, all fetched 2026-12-27) and gives each a class:
+
+- `fixed`: the distribution's source package of the installed version names
+  the CVE in a patch or changelog;
+- `out`: the upstream version is outside the range upstream publishes;
+- `not-built`: the code is not in this build (Windows, another TLS or SSH
+  backend, a protocol curl-minimal disables);
+- `affected`: everything else.
+
+`bench/truth/overrides.tsv` holds what was decided by hand, with a reason for
+each: the `not-built` CVEs, and two glibc ones settled by reading the patches
+(CVE-2023-5156). The OpenSSL and curl files are the ones named after a
+package version; the glibc files of this run are `glibc-upstream-*`.
+
+The hand decisions came partly after seeing where the tools disagreed with
+the first truth, and only disagreements were looked into. So both truths are
+reported: **raw** is `build.py` with an empty override file, **reviewed** is
+the committed files.
+
+### Tools
+
+- amivuln 1.8.2, the released static binary, `--container`, empty cache at
+  the start.
+- Grype 0.122.1, database schema v6.1.11 built 2026-12-26.
+- Trivy 0.77.0, database updated 2026-12-27.
+- cve-bin-tool 3.4 (Python 3.12 container), scanning the whole exported file
+  system offline, with the NVD, Red Hat and curl data of 2026-12-27 (GAD, OSV
+  and EPSS disabled; 454,091 NVD records).
+
+cve-bin-tool could not get its data unaided: the default mirror
+(`mirror.cveb.in`) was an empty directory, the NVD 1.1 path needs feeds NVD no
+longer publishes, the API path asks an NVD dashboard URL that answered HTTP
+403 before doing anything, and with that replaced the keyless download made no
+progress. `bench/cve-bin-tool-run.py` feeds the official NVD 2.0 yearly files
+to the tool's own importer, after fixing two misspelled names that stop it at
+the first record without a CVSS score. The first stock update also stopped
+with a YAML error while GAD was enabled. Parsing and matching are untouched.
+
+### Reviewed truth
+
+True positives / false positives / false negatives:
+
+| Target (positives) | amivuln | Grype | Trivy | cve-bin-tool |
+| --- | --- | --- | --- | --- |
+| Debian curl (50) | 50/5/0 | 50/5/0 | 50/5/0 | 50/10/0 |
+| Debian OpenSSL (55) | 55/2/0 | 55/2/0 | 55/2/0 | 48/2/7 |
+| Debian glibc (17) | 17/0/0 | 17/0/0 | 17/0/0 | 12/1/5 |
+| Rocky curl (30) | 27/16/3 | 28/16/2 | 13/17/17 | 30/29/0 |
+| Rocky OpenSSL (55) | 44/33/11 | 53/34/2 | 41/32/14 | 48/16/7 |
+| Rocky glibc (11) | 11/0/0 | 11/0/0 | 11/0/0 | 9/2/2 |
+| Total (218) | 204/56/14 | 214/57/4 | 187/56/31 | 197/60/21 |
+
+Raw truth, totals (264 positives): amivuln 228/57/36, Grype 240/58/24, Trivy
+201/57/63, cve-bin-tool 243/58/21. The review removes 46 positives, 27 of
+them from Rocky curl, mostly code curl-minimal does not build. On the raw truth cve-bin-tool has the
+highest recall.
+
+### Where amivuln does worse
+
+- **Rocky Linux: fixes it cannot see.** amivuln reports nothing, and says the
+  result is complete, for ten CVEs that Red Hat records as fixed in a package
+  newer than the installed one: CVE-2023-2975, CVE-2023-3446, CVE-2023-3817,
+  CVE-2023-5363, CVE-2023-5678, CVE-2023-6237, CVE-2024-0727,
+  CVE-2024-13176 and CVE-2026-75803 (OpenSSL) and CVE-2024-2398 (curl).
+  Grype reports all ten. amivuln reads Rocky's advisories through OSV, whose
+  answer for this OpenSSL has no record naming the first eight (the first
+  seven were fixed by 3.0.7-25 and -27, which Rocky ships in 9.3 and 9.4).
+  CVE-2026-75803 is listed for RLSA-2026:67165 by Rocky's own advisory
+  service and missing from OSV's copy of that advisory.
+- The other misses are CVEs Red Hat calls not affected (CVE-2024-9143,
+  CVE-2022-32205) or has no record of (CVE-2026-120664, CVE-2025-0167).
+
+### False positives
+
+amivuln, Grype and Trivy mostly share them, because they follow the
+distribution's data.
+
+- Rocky OpenSSL: 31 of amivuln's 33 have a fix "in" OpenSSL 3.2.2 or 3.5.x.
+  RHEL 9 rebased OpenSSL, the errata of the rebased package list CVEs of code
+  3.0.7 does not have (for example CVE-2024-12797, raw public keys, 3.2 and
+  later), and "installed is older than the fix" marks 3.0.7 as affected.
+- Rocky curl: 15 of 16 have no fix, and upstream says the flaw begins after
+  7.76.1. The three looked up are "Fix deferred" for RHEL 9 in Red Hat's own
+  API. The 16th, CVE-2025-9086, has a RHEL 9 fix although upstream says
+  7.76.1 is not affected. These are disagreements between Red Hat and
+  upstream; the code was not audited to say who is right.
+- Debian: 7 in total, the same three tools, CVEs the tracker lists as open or
+  fixed later although upstream's range excludes 7.88.1 or 3.0.9.
+- Trivy also reports 16 curl CVEs whose patches Rocky's installed build
+  carries (for example CVE-2023-38545), with a fixed version of
+  7.76.1-43.el9.
+- cve-bin-tool's false positives are mostly backports, as expected of
+  version matching: all 10 on Debian curl, 28 of 29 on Rocky curl, 13 of 16
+  on Rocky OpenSSL.
+
+### Time
+
+Median of five runs, `podman export` included for amivuln only: amivuln 0.8
+to 1.2 s, Grype 3.7 to 3.9 s, Trivy 0.25 to 0.75 s. cve-bin-tool took 210 to
+270 s, one run each, in a new container, over the whole file system. Machine:
+Fedora 44, 24 cores.
+
+### Limitations
+
+- The truth shares no feed with the tools, but it is not an audit: `fixed`
+  trusts the CVE names in the distribution's packaging, and `out` trusts
+  upstream's ranges. A distribution that backports vulnerable code, or a fix
+  without a CVE name, is judged wrongly; only the cases named above were
+  checked in the source.
+- glibc publishes advisories from 2023 on only (21 CVEs), so most of what the
+  tools report for glibc is unlisted and not judged (38 of 55 on Debian).
+- Two images, three packages, one day. No whole host was measured in this run,
+  and OSV-Scanner and Vuls were not rerun.
+- The glibc rows do not compare with the tracker-based runs above: the CVE
+  set is different.
+
+To rebuild a truth file, unpack the distribution's source package and run,
+for example:
+
+```
+python3 -I bench/truth/build.py curl 7.88.1 vuln.json SOURCE_DIR \
+    bench/truth/overrides.tsv debian-curl
+```
