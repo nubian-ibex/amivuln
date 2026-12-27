@@ -243,8 +243,9 @@ Found while testing and not fixed yet.
    distribution's data, `--kernel` checks the running one, and, since 1.1.0, a
    full report marks the package that owns it. Knowing about live patches is not
    done.
-8. **Fleet checks over SSH.** Copy the static binary, run it, aggregate. No
-   agent stays behind.
+8. **Fleet checks over SSH.** Done as `contrib/fleet/amivuln-fleet`
+   (ADR-0039): it copies the static binary, runs it and aggregates, and no agent
+   stays behind. It is a script, not a subcommand, and runs one host at a time.
 
 ## What it will not do
 
