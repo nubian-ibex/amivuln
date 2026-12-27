@@ -65,6 +65,10 @@ Option 4.
   it holds nothing.
 - The advisories named by the answers that did come are fetched.
 - A 5xx, a 429 or a connection failure is retried as before.
+- A request whose answer breaks off in the body is retried like one that got no
+  answer (amended on 2026-12-27: on a cold Ubuntu run, the advisories lost were
+  the ones whose time ran out in the body, which was never asked again). A
+  webhook delivery is not: the answer says the server has the message.
 
 The limit is not a setting. A shorter `general.timeout` does not shorten it:
 `config init` writes `timeout = "10s"`, so honoring an explicit value would
