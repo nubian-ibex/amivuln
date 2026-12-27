@@ -1,0 +1,13 @@
+# alpine-musl: musl 1.2.5. Written by hand: musl publishes no advisory feed.
+# Sources: CNA records (cveawg.mitre.org), musl WHATSNEW, aports patches at the installed commit.
+# Columns: CVE, class, evidence.
+CVE-2012-2114	out	fixed in 0.8.8 (CNA record)
+CVE-2014-3484	out	WHATSNEW: fixed before 1.2.5
+CVE-2015-1817	out	WHATSNEW: fixed in 1.1.8
+CVE-2016-8859	out	WHATSNEW: fixed before 1.2.5
+CVE-2017-15650	out	fixed in 1.1.17 (CNA record)
+CVE-2019-14697	out	WHATSNEW: fixed before 1.2.5
+CVE-2020-28928	out	WHATSNEW: fixed before 1.2.5
+CVE-2025-26519	fixed	CVE-2025-26519.patch
+CVE-2026-6042	affected	CNA record: up to 1.2.6, no patch in aports
+CVE-2026-40200	affected	CNA record: up to 1.2.6, no patch in aports

@@ -141,9 +141,10 @@ above so that it sees the final code. All of it is still open:
   probe);
 - the public benchmark run against more targets, with a ground truth that does
   not share its source with the tools, and with cve-bin-tool measured. Done on
-  2026-12-27 for curl, OpenSSL and glibc on a Debian and a Rocky Linux image
-  (`bench/README.md`). Still open: a whole host and other ecosystems under
-  that kind of truth, and an audit of the source where the truth trusts
+  2026-12-27 for curl, OpenSSL and glibc or musl on Debian, Rocky Linux,
+  Ubuntu, Alpine and AlmaLinux images, with whole images compared for
+  agreement only (`bench/README.md`). Still open: a whole host, Fedora and
+  language ecosystems, and an audit of the source where the truth trusts
   patch names and upstream ranges. OpenSCAP cannot evaluate Red Hat's CVE
   OVAL offline against a container rootfs (documented in the same file);
 - OpenSSF Scorecard of 8.5 or more (7.8 on 2026-11-25). Without a second
@@ -160,6 +161,14 @@ above so that it sees the final code. All of it is still open:
 
 Found while testing and not fixed yet.
 
+- On Ubuntu, a CVE that only a security notice (`USN-*`) names is reported for
+  every release the notice covers, also where Ubuntu says the release is not
+  affected (49 false positives on curl and OpenSSL of 24.04,
+  `bench/README.md`).
+- On AlmaLinux, a fix that Red Hat lists and AlmaLinux's errata do not is
+  invisible, and the result reads complete.
+- On Alpine, a CVE with no released fix is not reported (Alpine's database does
+  not list it), and the result reads complete.
 - On Rocky Linux 10, a fix that neither OSV's copy of the advisories nor
   Rocky's own updateinfo names is invisible: Red Hat publishes no OVAL file for
   the release to check them against (8 and 9 are checked, ADR-0040).
