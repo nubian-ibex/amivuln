@@ -892,6 +892,14 @@ pub(crate) fn check_with(
     if let Some(m) = unknown_host {
         match resolved.first() {
             Some((_, p)) => eco = p.ecosystem,
+            // Nothing was read: what failed is the containers, not the host.
+            None if !unresolved.is_empty() => {
+                for u in &unresolved {
+                    let message = format!("{}: {}", u.input, u.reason);
+                    say(err, &tr_args("error.line", &[("message", &message)]));
+                }
+                return ExitCode::TargetNotResolved;
+            }
             None => return usage(err, &m),
         }
     }
