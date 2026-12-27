@@ -5244,3 +5244,31 @@ fn the_mcp_server_echoes_no_control_character() {
         "{replies:?}"
     );
 }
+
+/// On a host that is not identified, a container that cannot be read says why
+/// and exits 3; it used to complain about the host's distribution.
+#[test]
+fn an_unread_container_on_an_unknown_host_names_the_container() {
+    let home = tempfile::tempdir().unwrap();
+    let env = amivuln::app::Env {
+        cwd: home.path().to_owned(),
+        home: Some(home.path().to_owned()),
+        xdg_config_home: None,
+        xdg_cache_home: Some(home.path().join("cache")),
+        xdg_data_home: None,
+        os_release: None,
+        no_color: true,
+        stdout_is_tty: false,
+        now: SUPPORTED_DAY,
+    };
+    let args = ["amivuln", "--container", "amivuln-no-such-container"].map(str::to_owned);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = amivuln::app::run(&args, &env, &mut out, &mut err);
+    let err = String::from_utf8_lossy(&err);
+    assert_eq!(code as i32, 3, "{err}");
+    assert!(out.is_empty());
+    assert!(
+        err.contains("--container amivuln-no-such-container"),
+        "{err}"
+    );
+}

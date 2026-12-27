@@ -163,8 +163,8 @@ above so that it sees the final code. All of it is still open:
 Found while testing and not fixed yet.
 
 - CentOS Stream (`ID=centos`) is not supported, as a host or a container.
-- The rpm database of a Fedora-family container is read by amivuln when it is
-  sqlite (ADR-0037); the Berkeley format of RHEL 8 and its rebuilds still needs
+- The rpm database of a container is read by amivuln when it is sqlite
+  (ADR-0037) or Berkeley DB (ADR-0038); the `ndb` format of openSUSE still needs
   the host's `rpm`, so a host without it (Flatcar, which ships none) leaves such
   a container unresolved (exit 3).
 - A Rocky Linux package list is always incomplete, because it cannot name the
