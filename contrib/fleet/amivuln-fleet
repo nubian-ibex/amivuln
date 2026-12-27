@@ -1,0 +1,128 @@
+#!/bin/sh
+# Runs amivuln on several hosts over SSH and prints one JSON document.
+# Each host gets a temporary directory in the login's home, which is removed
+# afterwards: nothing is installed and nothing stays behind (ADR-0039).
+set -eu
+
+usage() {
+    echo "usage: amivuln-fleet -b BINARY [-t SECONDS] HOST... [-- AMIVULN_ARGS...]" >&2
+    exit 64
+}
+
+fail() {
+    echo "amivuln-fleet: $*" >&2
+    exit 64
+}
+
+binary=
+limit=900
+while getopts b:t: option; do
+    case $option in
+        b) binary=$OPTARG ;;
+        t) limit=$OPTARG ;;
+        *) usage ;;
+    esac
+done
+shift $((OPTIND - 1))
+[ -n "$binary" ] && [ $# -gt 0 ] || usage
+[ -f "$binary" ] || fail "no such binary: $binary"
+case $limit in '' | *[!0-9]*) fail "-t takes a number of seconds" ;; esac
+command -v jq >/dev/null || fail "jq is required"
+
+# A word of a remote command: the remote shell reads it back unchanged.
+quote() {
+    printf "'"
+    printf %s "$1" | sed "s/'/'\\\\''/g"
+    printf "' "
+}
+
+hosts=
+while [ $# -gt 0 ]; do
+    if [ "$1" = -- ]; then
+        shift
+        break
+    fi
+    # No leading dash (an ssh option), no colon or slash (an scp path).
+    case $1 in
+        '' | -* | *[!A-Za-z0-9._@-]*) fail "not a host name: use user@host or an alias of ssh_config" ;;
+    esac
+    hosts="$hosts $1"
+    shift
+done
+[ -n "$hosts" ] || usage
+[ $# -gt 0 ] || set -- --all
+arguments=
+for argument in "$@"; do
+    arguments=$arguments$(quote "$argument")
+done
+
+work=$(mktemp -d)
+host=
+remote=
+
+run_ssh() {
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$@"
+}
+
+forget() {
+    if [ -n "$remote" ]; then
+        run_ssh "$host" "rm -rf $(quote "$remote")" </dev/null || echo "amivuln-fleet: $host: $remote was not removed" >&2
+        remote=
+    fi
+}
+trap 'forget; rm -rf "$work"' EXIT
+trap 'exit 130' INT TERM
+
+# What the remote side prints is not trusted on a terminal.
+clean() {
+    LC_ALL=C tr -d '\000-\010\013-\037\177'
+}
+
+# The exit codes of amivuln, ranked as it ranks them.
+rank() {
+    case $1 in
+        70) echo 5 ;;
+        64 | 65) echo 4 ;;
+        2) echo 3 ;;
+        3) echo 2 ;;
+        1) echo 1 ;;
+        0) echo 0 ;;
+        *) echo 3 ;;
+    esac
+}
+
+worst=0
+: >"$work/results"
+for host in $hosts; do
+    code=2
+    echo null >"$work/report"
+    # HOME is the remote one: the single quotes keep this shell out of it.
+    # shellcheck disable=SC2016
+    if remote=$(run_ssh "$host" 'mktemp -d "$HOME/.amivuln-fleet.XXXXXX"' </dev/null) &&
+        case $remote in /*/.amivuln-fleet.??????) true ;; *) remote= && false ;; esac &&
+        scp -q -o BatchMode=yes -o ConnectTimeout=10 "$binary" "$host:$remote/amivuln" </dev/null; then
+        directory=$(quote "$remote")
+        directory=${directory% }
+        code=0
+        run_ssh "$host" "XDG_CACHE_HOME=$directory/cache timeout $limit $directory/amivuln -f json $arguments" \
+            </dev/null >"$work/out" 2>"$work/err" || code=$?
+        clean <"$work/err" | sed "s/^/$host: /" >&2
+        if jq -es 'length == 1 and (.[0] | type == "object")' "$work/out" >/dev/null 2>&1; then
+            cp "$work/out" "$work/report"
+        else
+            # No report: whatever the code says, this host was not checked.
+            [ "$(rank "$code")" -gt 1 ] || code=2
+        fi
+    else
+        echo "amivuln-fleet: $host: could not copy the binary" >&2
+    fi
+    forget
+    jq -cn --arg host "$host" --argjson exit "$code" --slurpfile report "$work/report" \
+        '{host: $host, exit: $exit, report: $report[0]}' >>"$work/results"
+    if [ "$(rank "$code")" -gt "$(rank "$worst")" ]; then
+        worst=$code
+    fi
+done
+
+jq -s '{hosts: .}' "$work/results"
+exit "$worst"

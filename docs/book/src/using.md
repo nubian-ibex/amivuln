@@ -130,7 +130,25 @@ advisory data and is refused instead of reported clean. Pass several
 ## Many hosts, or a host you cannot install anything on
 
 On the host itself amivuln reads the installed packages, so none of this is
-needed there. To check a machine from somewhere else, export a list from it and
+needed there. To check several machines over SSH in one go, use
+`contrib/fleet/amivuln-fleet` from the repository (it needs `jq`). It copies a
+static binary to each host, runs it, removes it and prints one JSON document
+with the report of each:
+
+```bash
+amivuln-fleet -b ./amivuln web1 admin@db1 > fleet.json
+amivuln-fleet -b ./amivuln web1 db1 -- --all --fail-on high
+```
+
+The names are those `ssh` takes (an alias of `ssh_config` for a port or a key);
+it never asks for a password. The exit code is the worst one of the hosts, and a
+host that cannot be reached or gives no report counts as incomplete (2). Use a
+musl build, which runs on any distribution, of the hosts' architecture. Nothing
+stays on the hosts, the cache included, so each run downloads the advisories
+again. Options that name files (`--packages-from`, `--sbom`, `--config`) refer
+to files on the host.
+
+To check a machine from somewhere else, export a list from it and
 check the list from wherever amivuln runs. One
 `name@version` per line; `--distro` says which release the list belongs to.
 
