@@ -905,6 +905,7 @@ mod tests {
             Apollo,
             AlmaErrata,
             RockyErrata,
+            AlpineUnfixed,
         ]
     }
 

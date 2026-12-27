@@ -33,6 +33,8 @@ pub enum SourceId {
     AlmaErrata,
     /// Rocky Linux's updateinfo, for the fixes OSV leaves out.
     RockyErrata,
+    /// Alpine's unfixed CVEs, which no source lists: always reported skipped.
+    AlpineUnfixed,
 }
 
 impl SourceId {
@@ -53,6 +55,7 @@ impl SourceId {
             Self::Apollo => "apollo",
             Self::AlmaErrata => "alma-errata",
             Self::RockyErrata => "rocky-errata",
+            Self::AlpineUnfixed => "alpine-unfixed",
         }
     }
 }
