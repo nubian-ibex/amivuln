@@ -31,6 +31,8 @@ pub enum SourceId {
     Apollo,
     /// `AlmaLinux`'s errata, for the module stream of each Alma module build.
     AlmaErrata,
+    /// Rocky Linux's updateinfo, for the fixes OSV leaves out.
+    RockyErrata,
 }
 
 impl SourceId {
@@ -50,6 +52,7 @@ impl SourceId {
             Self::RedHatOval => "redhat-oval",
             Self::Apollo => "apollo",
             Self::AlmaErrata => "alma-errata",
+            Self::RockyErrata => "rocky-errata",
         }
     }
 }

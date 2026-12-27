@@ -95,6 +95,9 @@ impl core::fmt::Debug for ApiKey {
     }
 }
 
+/// The least time [`HttpClient::download`] allows for a whole file.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Client configuration.
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
@@ -590,8 +593,13 @@ impl HttpClient {
     ///
     /// See [`HttpError`]. Bodies above 4 GiB are refused.
     pub async fn download(&self, url: &str, out: &mut dyn Write) -> Result<u64, HttpError> {
+        // A large file takes longer than a query, and some are generated while
+        // the client waits.
+        let limit = self.config.timeout.max(DOWNLOAD_TIMEOUT);
         let response = self
-            .execute(url, false, |client, checked| client.get(checked.clone()))
+            .execute(url, false, |client, checked| {
+                client.get(checked.clone()).timeout(limit)
+            })
             .await?;
         if !response.status().is_success() {
             return Err(HttpError::Status(response.status().as_u16()));

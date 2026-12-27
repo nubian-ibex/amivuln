@@ -22,6 +22,7 @@ use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
+use crate::fixes::{VendorFixes, severity_of as fix_severity};
 use crate::is_cve_id;
 
 /// Largest compressed file accepted; the real one for RHEL 9 is 10.8 MB.
@@ -278,6 +279,93 @@ pub struct UnpatchedIndex {
     rows: Vec<Unpatched>,
     by_component: BTreeMap<String, Vec<u32>>,
     builds: ModuleBuilds,
+    fixes: VendorFixes,
+}
+
+/// What a patch definition has said so far: the builds that fix its CVEs
+/// (ADR-0040). Inactive outside one, where every method does nothing.
+#[derive(Default)]
+struct Patch {
+    active: bool,
+    severity: Option<String>,
+    /// The impact of the CVE being read.
+    impact: Option<String>,
+    /// Each CVE with its own impact, when stated.
+    cves: Vec<(String, Option<String>)>,
+    packages: Vec<(String, String)>,
+}
+
+impl Patch {
+    fn open(&mut self, active: bool) {
+        *self = Self {
+            active,
+            ..Self::default()
+        };
+    }
+
+    fn cve_starts(&mut self, element: &BytesStart<'_>) {
+        if self.active {
+            self.impact = attribute(element, "impact");
+        }
+    }
+
+    /// Reads `openssl is earlier than 1:3.0.7-27.el9`.
+    fn read_criterion(
+        &mut self,
+        criterion: &BytesStart<'_>,
+        entries: usize,
+    ) -> Result<usize, OvalError> {
+        if !self.active {
+            return Ok(entries);
+        }
+        let Some(comment) = attribute(criterion, "comment") else {
+            return Ok(entries);
+        };
+        let Some((name, build)) = comment.split_once(" is earlier than ") else {
+            return Ok(entries);
+        };
+        if entries >= MAX_ENTRIES || self.packages.len() >= MAX_BUILDS_PER_CRITERIA {
+            return Err(OvalError::Bomb);
+        }
+        self.packages.push((name.to_owned(), build.to_owned()));
+        Ok(entries + 1)
+    }
+
+    fn element_ends(&mut self, name: &str, parent: Option<&str>, text: &str) {
+        if !self.active || parent != Some("advisory") {
+            return;
+        }
+        match name {
+            "cve" => self.cves.push((text.to_owned(), self.impact.take())),
+            "severity" => self.severity = Some(text.to_owned()),
+            _ => {}
+        }
+    }
+
+    /// Ends the definition; false when the fixes exceed their limit.
+    fn close(&mut self, fixes: &mut VendorFixes) -> bool {
+        let done = std::mem::take(self);
+        let fallback = done
+            .severity
+            .as_deref()
+            .map_or(Severity::Unknown, fix_severity);
+        let mut groups: BTreeMap<Severity, Vec<String>> = BTreeMap::new();
+        for (cve, impact) in done.cves {
+            let severity = impact.as_deref().map_or(fallback, fix_severity);
+            groups.entry(severity).or_default().push(cve);
+        }
+        groups.into_iter().all(|(severity, cves)| {
+            let packages = done.packages.iter().map(|(n, b)| (n.as_str(), b.as_str()));
+            fixes.add(severity, &cves, packages)
+        })
+    }
+}
+
+fn has_class(element: &BytesStart<'_>, class: &str) -> bool {
+    element
+        .attributes()
+        .flatten()
+        .any(|a| a.key.as_ref() == "class" && a.value.as_ref() == class)
 }
 
 fn severity_of(text: &str) -> Severity {
@@ -331,6 +419,7 @@ impl UnpatchedIndex {
         let mut path: Vec<String> = Vec::new();
         let mut text = String::new();
         let mut def: Option<Definition> = None;
+        let mut fixing = Patch::default();
         let mut state: Option<State> = None;
         let mut criteria: Vec<Criteria> = Vec::new();
         let mut index = Self::default();
@@ -352,11 +441,10 @@ impl UnpatchedIndex {
                     text.clear();
                     match name.as_str() {
                         "definition" => {
-                            let vulnerability = e.attributes().flatten().any(|a| {
-                                a.key.as_ref() == "class" && a.value.as_ref() == "vulnerability"
-                            });
-                            def = vulnerability.then(Definition::default);
+                            def = has_class(&e, "vulnerability").then(Definition::default);
+                            fixing.open(has_class(&e, "patch"));
                         }
+                        "cve" => fixing.cve_starts(&e),
                         "criteria" => criteria.push(Criteria {
                             alternatives: attribute(&e, "operator").is_some_and(|o| o == "OR"),
                             ..Criteria::default()
@@ -365,6 +453,7 @@ impl UnpatchedIndex {
                             if let Some(open) = criteria.last_mut() {
                                 open.read(&e)?;
                             }
+                            entries = fixing.read_criterion(&e, entries)?;
                         }
                         "resolution" if def.is_some() => {
                             state = attribute(&e, "state").and_then(|v| State::parse(&v));
@@ -377,14 +466,15 @@ impl UnpatchedIndex {
                     path.push(name);
                 }
                 Event::Empty(e) => {
-                    if e.local_name().as_ref() == "criterion"
-                        && let Some(open) = criteria.last_mut()
-                    {
-                        open.read(&e)?;
+                    if e.local_name().as_ref() == "criterion" {
+                        if let Some(open) = criteria.last_mut() {
+                            open.read(&e)?;
+                        }
+                        entries = fixing.read_criterion(&e, entries)?;
                     }
                 }
                 Event::Text(t) => {
-                    if def.is_some() {
+                    if def.is_some() || fixing.active {
                         text.push_str(&t.xml_content(XmlVersion::Implicit1_0));
                     }
                 }
@@ -394,6 +484,7 @@ impl UnpatchedIndex {
                         let parent = path.last().map(String::as_str);
                         d.read(&name, parent, text.trim(), state.is_some());
                     }
+                    fixing.element_ends(&name, path.last().map(String::as_str), text.trim());
                     if name == "resolution" {
                         state = None;
                     }
@@ -406,6 +497,9 @@ impl UnpatchedIndex {
                         && let Some(d) = def.take()
                     {
                         entries = index.add(d, entries)?;
+                    }
+                    if name == "definition" && !fixing.close(&mut index.fixes) {
+                        return Err(OvalError::Bomb);
                     }
                     text.clear();
                 }
@@ -477,6 +571,12 @@ impl UnpatchedIndex {
             }
         }
         Ok(entries)
+    }
+
+    /// The builds Red Hat says fix each CVE, in the main stream of the release.
+    #[must_use]
+    pub fn fixes(&self) -> &VendorFixes {
+        &self.fixes
     }
 
     /// The module streams of the builds the file names; `None` when it names
@@ -560,6 +660,7 @@ impl UnpatchedIndex {
             }
             out.push('\n');
         }
+        out.push_str(&self.fixes.to_reduced());
         out.into_bytes()
     }
 
@@ -574,6 +675,12 @@ impl UnpatchedIndex {
         let mut index = Self::default();
         let mut entries = 0usize;
         for line in text.lines() {
+            if let Some(fix) = line.strip_prefix("fix\t") {
+                if !index.fixes.read_reduced(fix) {
+                    return Err(bad("has a bad fix"));
+                }
+                continue;
+            }
             let mut f = line.split('\t');
             if let Some(module) = line.strip_prefix("module\t") {
                 let (id, streams) = module
@@ -661,6 +768,33 @@ mod tests {
         let index = UnpatchedIndex::parse_xml(XML.as_bytes()).unwrap();
         assert_eq!(index.for_component("nginx").count(), 0);
         assert_eq!(index.for_component("glibc").count(), 0);
+    }
+
+    #[test]
+    fn a_patch_definition_names_the_fixed_builds() {
+        let patch = r#"<definition class="patch" id="oval:com.redhat.rhsa:def:4"><metadata>
+ <advisory><severity>Moderate</severity>
+  <cve impact="important">CVE-2023-5363</cve><cve>CVE-2024-0727</cve></advisory></metadata>
+ <criteria operator="OR"><criteria operator="AND">
+  <criterion comment="openssl-libs is earlier than 1:3.0.7-25.el9_3" test_ref="t1"/>
+  <criterion comment="openssl-libs is signed with Red Hat redhatrelease2 key" test_ref="t2"/>
+ </criteria></criteria></definition>
+</definitions>"#;
+        // Beside the unfixed CVEs: a file with none of those is refused.
+        let xml = XML.replace("</definitions>", patch);
+        let index = UnpatchedIndex::parse_xml(xml.as_bytes()).unwrap();
+        let found: Vec<_> = index.fixes().for_package("openssl-libs").collect();
+        let build = "1:3.0.7-25.el9_3";
+        assert_eq!(
+            found,
+            [
+                ("CVE-2024-0727", build, Severity::Medium),
+                ("CVE-2023-5363", build, Severity::High),
+            ]
+        );
+        assert_eq!(index.len(), 3);
+        let back = UnpatchedIndex::from_reduced(&index.to_reduced()).unwrap();
+        assert_eq!(back.fixes(), index.fixes());
     }
 
     #[test]

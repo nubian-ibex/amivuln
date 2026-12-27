@@ -42,6 +42,7 @@ mod apollo;
 mod inputs;
 mod osv;
 mod resolve;
+mod rocky;
 mod sources;
 mod support;
 mod unpatched;
@@ -572,6 +573,7 @@ async fn gather(
         vex,
     );
 
+    sources.extend(rocky::add_fixes(fetcher, cfg, &mut reports, &unfixed, vex).await);
     sources.extend(add_unfixed(unfixed, &mut reports, vex));
 
     // KEV and EPSS know CVE ids only; a language advisory without a CVE alias
@@ -883,6 +885,8 @@ mod tests {
         cfg.sources.osv.url = Some(server.uri());
         cfg.sources.distro.url = Some(server.uri());
         cfg.sources.rhel_unpatched.url = Some(server.uri());
+        cfg.sources.rocky_errata.enabled = false;
+        cfg.sources.rocky_errata.required = false;
         cfg.sources.kev.enabled = false;
         cfg.sources.epss.enabled = false;
         let http = HttpClient::new(HttpConfig {
@@ -974,6 +978,7 @@ mod tests {
         for source in [
             &mut cfg.sources.rocky_modules,
             &mut cfg.sources.alma_modules,
+            &mut cfg.sources.rocky_errata,
         ] {
             source.enabled = false;
             source.required = false;

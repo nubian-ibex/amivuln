@@ -204,7 +204,8 @@
             "redhat-cve",
             "redhat-oval",
             "apollo",
-            "alma-errata"
+            "alma-errata",
+            "rocky-errata"
           ]
         },
         "status": {

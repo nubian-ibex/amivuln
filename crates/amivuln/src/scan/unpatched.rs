@@ -147,10 +147,14 @@ pub(super) async fn load_unpatched(
         let why = no_list(packages, release);
         return (None, report(SourceStatus::Skipped(why), Duration::ZERO));
     }
-    let key = format!("redhat-oval-index:v2:{release}");
-    // What 1.3.1 and earlier cached, under its own key: the unfixed CVEs
-    // without the module builds. Better than nothing when no other answers.
-    let old_key = format!("redhat-oval-index:{release}");
+    let key = format!("redhat-oval-index:v3:{release}");
+    // What earlier versions cached, under their own keys: 1.9.0 and earlier
+    // without the fixed builds, 1.3.1 and earlier without the module builds
+    // either. Better than nothing when no other answers.
+    let old_keys = [
+        format!("redhat-oval-index:v2:{release}"),
+        format!("redhat-oval-index:{release}"),
+    ];
     let cached = f.cache.get(&key, f.now, f.policy).ok();
     let reduced = |body: &[u8]| UnpatchedIndex::from_reduced(body).map_err(|e| e.to_string());
     let from_cache = |e: &amivuln_cache::Entry, status: SourceStatus| {
@@ -173,7 +177,7 @@ pub(super) async fn load_unpatched(
         Lookup::Fresh(e) | Lookup::Stale(e) | Lookup::Expired(e) => Some(e),
         Lookup::Miss => None,
     };
-    let old = || match f.cache.get(&old_key, f.now, f.policy).ok()? {
+    let old = |key: &String| match f.cache.get(key, f.now, f.policy).ok()? {
         Lookup::Fresh(e) => from_cache(&e, SourceStatus::Ok).ok(),
         Lookup::Stale(e) => from_cache(&e, SourceStatus::Stale).ok(),
         _ => None,
@@ -183,8 +187,8 @@ pub(super) async fn load_unpatched(
         usable(c)
             .and_then(stale)
             .or_else(|| installed(&key).and_then(stale))
-            .or_else(old)
-            .or_else(|| installed(&old_key).and_then(stale))
+            .or_else(|| old_keys.iter().find_map(old))
+            .or_else(|| old_keys.iter().find_map(|k| installed(k).and_then(stale)))
             .unwrap_or_else(|| (None, report(SourceStatus::Failed(why), Duration::ZERO)))
     };
     if f.offline {

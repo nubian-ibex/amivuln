@@ -264,6 +264,27 @@ highest recall.
 - The other misses are CVEs Red Hat calls not affected (CVE-2024-9143,
   CVE-2022-32205) or has no record of (CVE-2026-120664, CVE-2025-0167).
 
+### Rocky Linux again, after ADR-0040
+
+The same image (`sha256:d644d203...`), truth and day, with amivuln built from
+the change that reads Rocky's updateinfo and the fixes of Red Hat's OVAL file.
+Grype and Trivy gave the same counts as above. The Debian targets were not
+rerun: the change touches Rocky Linux only. The raw truth was not rebuilt.
+
+| Target (positives) | amivuln before | amivuln after | Grype |
+| --- | --- | --- | --- |
+| Rocky curl (30) | 27/16/3 | 28/16/2 | 28/16/2 |
+| Rocky OpenSSL (55) | 44/33/11 | 53/34/2 | 53/34/2 |
+| Rocky glibc (11) | 11/0/0 | 11/0/0 | 11/0/0 |
+
+With the Debian rows unchanged, amivuln totals 214/57/4, as Grype does. The
+ten CVEs listed above are all reported, and the new false positive
+(CVE-2026-2673) is of the rebase kind described below. On the whole image the
+change adds 45 CVEs (770 to 815) and removes or alters no finding; on the
+`rockylinux:9`, `rockylinux:8` and `rockylinux:10` images of the day it adds 1,
+10 and 1. A first run with an empty cache went from 23 s to 54 s on 9.3,
+almost all of it the advisory service writing its files.
+
 ### False positives
 
 amivuln, Grype and Trivy mostly share them, because they follow the

@@ -179,6 +179,10 @@ pub struct Sources {
     /// (ADR-0036): the errata file of a release, about 35 MB, read once per
     /// cache refresh and reduced. Nothing about the host is sent.
     pub alma_modules: SourceCfg,
+    /// Rocky Linux's updateinfo from Apollo, a second source of fixes beside
+    /// OSV (ADR-0040): three files per release and architecture, read once per
+    /// cache refresh and reduced. Only the release and architecture are sent.
+    pub rocky_errata: SourceCfg,
 }
 
 /// A source that sends data out and so is off until asked for: a table that
@@ -327,6 +331,14 @@ impl Default for Config {
                     api_key_file: None,
                 },
                 alma_modules: SourceCfg {
+                    enabled: true,
+                    required: true,
+                    url: None,
+                    fallback: Vec::new(),
+                    api_key_file: None,
+                },
+                // Required: without it a Rocky Linux package can read as clean.
+                rocky_errata: SourceCfg {
                     enabled: true,
                     required: true,
                     url: None,
@@ -499,6 +511,7 @@ impl Config {
             &mut s.rhel_unpatched,
             &mut s.rocky_modules,
             &mut s.alma_modules,
+            &mut s.rocky_errata,
         ] {
             urls.extend(source.url.as_mut());
             urls.extend(source.fallback.iter_mut());
@@ -761,6 +774,14 @@ enabled = true
 required = true
 # url = \"https://errata.almalinux.org\"
 
+# Rocky Linux's updateinfo, a second source of fixes beside OSV, which leaves
+# some out: about 32 MB per release and architecture, read again only when the
+# cache expires. Only the release and architecture are sent.
+[sources.rocky_errata]
+enabled = true
+required = true
+# url = \"https://apollo.build.resf.org\"
+
 # Mitigations Red Hat publishes for a CVE (what to do while the fix is not
 # installed). Off by default because it sends each CVE id found to
 # access.redhat.com; --mitigations turns it on for one run.
@@ -816,6 +837,7 @@ fn check_sources(cfg: &Config) -> Result<(), ConfigError> {
         (&"rhel_unpatched", &cfg.sources.rhel_unpatched),
         (&"rocky_modules", &cfg.sources.rocky_modules),
         (&"alma_modules", &cfg.sources.alma_modules),
+        (&"rocky_errata", &cfg.sources.rocky_errata),
     ] {
         let (name, source): (&str, &SourceCfg) = (*name, source);
         if !source.enabled && source.required {
