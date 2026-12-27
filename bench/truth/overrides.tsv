@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 amivuln contributors
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Classes decided by hand, which replace the ones build.py derives (except
+# "fixed"). Sources: the upstream advisory text, the build configuration
+# (debian/rules, curl.spec) and the patched source.
+# Columns: build, CVE, class, reason.
+debian-curl	CVE-2026-124332	not-built	Windows or Schannel only
+debian-curl	CVE-2026-115528	not-built	wolfSSL or wolfSSH backend only
+debian-curl	CVE-2026-87866	not-built	wolfSSL or wolfSSH backend only
+debian-curl	CVE-2025-10966	not-built	wolfSSL or wolfSSH backend only
+debian-curl	CVE-2025-0725	not-built	needs zlib 1.2.0.3 or older
+debian-curl	CVE-2021-22926	not-built	Secure Transport backend only
+rocky-curl	CVE-2026-124332	not-built	Windows or Schannel only
+rocky-curl	CVE-2026-115528	not-built	wolfSSL or wolfSSH backend only
+rocky-curl	CVE-2026-87866	not-built	wolfSSL or wolfSSH backend only
+rocky-curl	CVE-2025-10966	not-built	wolfSSL or wolfSSH backend only
+rocky-curl	CVE-2025-0725	not-built	needs zlib 1.2.0.3 or older
+rocky-curl	CVE-2021-22926	not-built	Secure Transport backend only
+debian-curl	CVE-2026-107928	not-built	GnuTLS build only (libcurl3-gnutls is not installed)
+debian-curl	CVE-2024-8096	not-built	GnuTLS build only (libcurl3-gnutls is not installed)
+debian-curl	CVE-2025-15224	not-built	libssh backend only, the build uses libssh2
+debian-curl	CVE-2025-15079	not-built	libssh backend only, the build uses libssh2
+rocky-curl	CVE-2025-15224	not-built	SSH protocols not built (curl-minimal)
+rocky-curl	CVE-2025-15079	not-built	SSH protocols not built (curl-minimal)
+rocky-curl	CVE-2026-111482	not-built	SSH protocols not built (curl-minimal)
+rocky-curl	CVE-2026-87865	not-built	SSH protocols not built (curl-minimal)
+rocky-curl	CVE-2026-9547	not-built	SSH protocols not built (curl-minimal)
+rocky-curl	CVE-2026-86410	not-built	SSH protocols not built (curl-minimal)
+rocky-curl	CVE-2026-12064	not-built	SSH protocols not built (curl-minimal)
+rocky-curl	CVE-2026-5773	not-built	SMB, TFTP, IMAP, LDAP or TELNET not built (curl-minimal)
+rocky-curl	CVE-2026-92389	not-built	SMB, TFTP, IMAP, LDAP or TELNET not built (curl-minimal)
+rocky-curl	CVE-2026-87864	not-built	SMB, TFTP, IMAP, LDAP or TELNET not built (curl-minimal)
+rocky-curl	CVE-2025-14017	not-built	SMB, TFTP, IMAP, LDAP or TELNET not built (curl-minimal)
+rocky-curl	CVE-2026-82209	not-built	built without libpsl (curl-minimal)
+rocky-curl	CVE-2023-46218	not-built	built without libpsl (curl-minimal)
+rocky-curl	CVE-2026-8924	not-built	built without libpsl (curl-minimal)
+rocky-curl	CVE-2024-9681	not-built	built with HSTS disabled
+rocky-curl	CVE-2021-22922	not-built	built without libmetalink
+rocky-curl	CVE-2021-22923	not-built	built without libmetalink
+rocky-curl	CVE-2024-8096	not-built	GnuTLS build only
+debian-openssl	CVE-2023-4807	not-built	Windows only
+debian-openssl	CVE-2023-6129	not-built	PowerPC only
+debian-openssl	CVE-2023-1255	not-built	64-bit ARM only
+debian-openssl	CVE-2026-31789	not-built	32-bit platforms only
+rocky-openssl	CVE-2023-4807	not-built	Windows only
+rocky-openssl	CVE-2023-6129	not-built	PowerPC only
+rocky-openssl	CVE-2023-1255	not-built	64-bit ARM only
+rocky-openssl	CVE-2026-31789	not-built	32-bit platforms only
+debian-curl	CVE-2026-80231	not-built	Windows and macOS only
+debian-curl	CVE-2022-27781	not-built	NSS backend only
+debian-curl	CVE-2024-7264	not-built	GnuTLS, Schannel, Secure Transport and mbedTLS only
+debian-curl	CVE-2023-28320	not-built	synchronous resolver only, the build is threaded
+debian-curl	CVE-2021-22897	not-built	Windows or Schannel only
+rocky-curl	CVE-2026-80231	not-built	Windows and macOS only
+rocky-curl	CVE-2022-27781	not-built	NSS backend only
+rocky-curl	CVE-2024-7264	not-built	GnuTLS, Schannel, Secure Transport and mbedTLS only
+rocky-curl	CVE-2023-28320	not-built	synchronous resolver only, the build is threaded
+rocky-curl	CVE-2021-22897	not-built	Windows or Schannel only
+debian-glibc	CVE-2023-5156	out	2.36-9 lacks the CVE-2023-4806 backport that introduced it
+rocky-glibc	CVE-2023-5156	fixed	glibc-RHEL-2426-15.patch is the fix (bug 30843), no CVE named
+debian-glibc	CVE-2025-5702	not-built	PowerPC only
+debian-glibc	CVE-2025-5745	not-built	PowerPC only
+rocky-glibc	CVE-2025-5702	not-built	PowerPC only
+rocky-glibc	CVE-2025-5745	not-built	PowerPC only

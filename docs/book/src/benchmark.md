@@ -120,8 +120,24 @@ above).
 
 ## Accuracy
 
-A comparison of one target against Grype, Trivy and cve-bin-tool, with a
-hand-built ground truth, is in `bench/README.md` in the repository.
+The run of 2026-12-27 scored amivuln 1.8.2, Grype 0.122.1, Trivy 0.77.0 and
+cve-bin-tool 3.4 on curl, OpenSSL and glibc in a Debian 12.0 and a Rocky
+Linux 9.3 image, against a truth built from upstream advisories and the
+distributions' source packages, not from their trackers. True positives,
+false positives and false negatives, after the hand review:
+
+| Tool | True | False | Missed (of 218) |
+| --- | --- | --- | --- |
+| amivuln | 204 | 56 | 14 |
+| Grype | 214 | 57 | 4 |
+| Trivy | 187 | 56 | 31 |
+| cve-bin-tool | 197 | 60 | 21 |
+
+amivuln misses more than Grype, all of it on Rocky Linux: ten of its 14 are
+CVEs Red Hat records as fixed in a newer package and the Rocky advisories in
+OSV do not name, and the result still reads complete. The method, the raw
+numbers without the hand review and the limitations are in `bench/README.md`
+in the repository.
 
 ## Compared with the other scanners
 
@@ -161,6 +177,6 @@ reports and the tool does not. Three findings shape the rest:
 OpenSCAP cannot evaluate Red Hat's CVE OVAL offline against a container
 rootfs (four variants tried, every definition read as unaffected); its
 supported path, `oscap-podman` on a real RHEL machine, evaluates the same
-errata file amivuln reads. cve-bin-tool needs the NVD feed and none of its
-mirrors worked here. The full numbers, the tool versions, the ground truth
+errata file amivuln reads. cve-bin-tool is measured in the run of 2026-12-27
+above. The full numbers, the tool versions, the ground truth
 rules and the raw outputs are in `bench/README.md`.

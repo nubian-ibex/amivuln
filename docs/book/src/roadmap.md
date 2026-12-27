@@ -140,14 +140,12 @@ above so that it sees the final code. All of it is still open:
   the one module that contains `unsafe` code (the sandbox for the version
   probe);
 - the public benchmark run against more targets, with a ground truth that does
-  not share its source with the tools, and with cve-bin-tool measured. More
-  targets are done: the comparison now covers four container images and one
-  whole host against Trivy, Grype and OSV-Scanner on the same bits, the one
-  target is refreshed against the current versions, and Vuls ran on the
-  Debian machine with the tracker's own data as its database (all in
-  `bench/README.md`, 2026-12-05). cve-bin-tool is still unmeasured (its NVD
-  feeds did not work here), and OpenSCAP cannot evaluate Red Hat's CVE OVAL
-  offline against a container rootfs (documented in the same file);
+  not share its source with the tools, and with cve-bin-tool measured. Done on
+  2026-12-27 for curl, OpenSSL and glibc on a Debian and a Rocky Linux image
+  (`bench/README.md`). Still open: a whole host and other ecosystems under
+  that kind of truth, and an audit of the source where the truth trusts
+  patch names and upstream ranges. OpenSCAP cannot evaluate Red Hat's CVE
+  OVAL offline against a container rootfs (documented in the same file);
 - OpenSSF Scorecard of 8.5 or more (7.8 on 2026-11-25). Without a second
   person it is reachable by about February 2027: the Maintained check starts
   scoring once the repository is 90 days old. Vulnerabilities and
@@ -162,6 +160,10 @@ above so that it sees the final code. All of it is still open:
 
 Found while testing and not fixed yet.
 
+- On Rocky Linux, a fix that reached the rebuild without an advisory OSV
+  names it in is invisible: on `rockylinux:9.3` ten CVEs of OpenSSL and curl
+  are not reported, and the result reads complete (`bench/README.md`,
+  2026-12-27).
 - CentOS Stream (`ID=centos`) is not supported, as a host or a container.
 - The rpm database of a container is read by amivuln when it is sqlite
   (ADR-0037) or Berkeley DB (ADR-0038); the `ndb` format of openSUSE still needs
