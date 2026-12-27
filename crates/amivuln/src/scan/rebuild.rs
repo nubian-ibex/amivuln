@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 amivuln contributors
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The fixes of Rocky Linux that OSV leaves out (ADR-0040): those of Rocky's
-//! own updateinfo, and those Red Hat made in the sources Rocky rebuilds.
+//! The fixes of the rebuilds that OSV leaves out: those Red Hat made in the
+//! sources Rocky Linux and `AlmaLinux` rebuild (ADR-0040, ADR-0043), and on
+//! Rocky Linux those of its own updateinfo.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -210,8 +211,22 @@ fn judge(target: &mut TargetReport, sources: &[&VendorFixes], vex: &[VexStatemen
     }
 }
 
-/// Fills the gaps of OSV for every Rocky Linux package, and returns the report
-/// of Rocky's updateinfo; none when no such package is in the run.
+/// Judges every `AlmaLinux` package by the fixes of Red Hat's file too: its
+/// errata leave some out (ADR-0043).
+fn add_alma_fixes(reports: &mut [TargetReport], redhat: &Unfixed, vex: &[VexStatement]) {
+    for target in reports {
+        let Ecosystem::Alma(major) = target.package.ecosystem else {
+            continue;
+        };
+        if let Some(index) = redhat.get(&major).and_then(|(i, _)| i.as_ref()) {
+            judge(target, &[index.fixes()], vex);
+        }
+    }
+}
+
+/// Fills the gaps of OSV for every Rocky Linux and `AlmaLinux` package, and
+/// returns the report of Rocky's updateinfo; none when no Rocky Linux package is
+/// in the run.
 pub(super) async fn add_fixes(
     f: &Fetcher<'_>,
     cfg: &Config,
@@ -219,6 +234,7 @@ pub(super) async fn add_fixes(
     redhat: &Unfixed,
     vex: &[VexStatement],
 ) -> Option<SourceReport> {
+    add_alma_fixes(reports, redhat, vex);
     let wanted = releases_of(reports);
     if wanted.is_empty() {
         return None;
@@ -315,5 +331,31 @@ mod tests {
         let mut module = target("1:3.0.7-24.module+el9.4.0+1+aaaa");
         judge(&mut module, &[&hat], &[]);
         assert!(module.findings.is_empty());
+    }
+
+    #[test]
+    fn almalinux_takes_the_fixes_of_red_hat_too() {
+        // The reduced form of Red Hat's file, as the cache holds it.
+        let reduced = b"CVE-2020-0001\tAffected\tLow\tlame\nfix\timportant\tCVE-2024-0001\topenssl=1:3.0.7-29.el9_4\n";
+        let index = amivuln_sources::redhat_oval::UnpatchedIndex::from_reduced(reduced).unwrap();
+        let report = report_of(SourceId::RedHatOval, true, SourceStatus::Ok, Duration::ZERO);
+        let redhat = Unfixed::from([(9, (Some(index), report))]);
+        let mut alma = target("1:3.0.7-24.el9");
+        alma.package.ecosystem = Ecosystem::Alma(9);
+        let mut patched = alma.clone();
+        patched.package.version = Version::Rpm(
+            "1:3.0.7-29.el9_4.alma.1"
+                .parse()
+                .unwrap_or_else(|n| match n {}),
+        );
+        let mut reports = [alma, patched, target("1:3.0.7-24.el9")];
+        add_alma_fixes(&mut reports, &redhat, &[]);
+        assert_eq!(
+            fixed_in(&reports[0]),
+            [("CVE-2024-0001".to_owned(), "1:3.0.7-29.el9_4".to_owned())]
+        );
+        assert!(reports[1].findings.is_empty());
+        // Rocky Linux is judged apart, with its own updateinfo.
+        assert!(reports[2].findings.is_empty());
     }
 }

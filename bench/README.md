@@ -451,6 +451,19 @@ two true positives that move are unverified, not gone.
   has no record (CVE-2025-0167, CVE-2026-145112, CVE-2026-146837). Upstream's
   range says otherwise, so they stay positives.
 
+### AlmaLinux again, after ADR-0043
+
+The same image and truth, with amivuln built from the change that judges
+AlmaLinux by the fixes of Red Hat's OVAL file too.
+
+| Target (positives) | before | after | Grype |
+| --- | --- | --- | --- |
+| AlmaLinux curl (29) | 27/16/2 | 27/16/2 | 27/16/2 |
+| AlmaLinux OpenSSL (3) | 1/73/2 | 2/73/1 | 2/73/1 |
+| AlmaLinux glibc (35) | 31/2/4 | 32/2/3 | 32/2/3 |
+
+On the whole image amivuln goes from 740 to 746 CVEs and removes no finding.
+
 ### Whole images: agreement, not accuracy
 
 No truth exists for a whole image, so this only says where the tools agree.

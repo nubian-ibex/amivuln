@@ -153,11 +153,17 @@ is less favorable:
 | Trivy | 242 | 74 | 87 |
 
 cve-bin-tool did not detect two of the nine components and is compared on the
-other seven in `bench/README.md`. Most of amivuln's extra false positives are a
-known defect on Ubuntu: a security notice (USN) lists the CVEs of several
-releases and amivuln applies all of them to each. 50 of its misses are Alpine
+other seven in `bench/README.md`. Most of amivuln's extra false positives were a
+defect on Ubuntu: a security notice (USN) lists the CVEs of several
+releases and amivuln applied all of them to each. 50 of its misses are Alpine
 CVEs with no released fix, which Alpine's security database does not list, and
-the result still reads complete.
+the result then read complete.
+
+Two changes followed the same day. A CVE that only an Ubuntu notice names is
+unverified (ADR-0042), and Red Hat's fixes judge AlmaLinux (ADR-0043). The
+targets of each were measured again against the same truth, which brings
+amivuln to 267 true, 98 false and 62 missed; Grype stays at 315, 97 and 14.
+Most of the misses that remain are the Alpine CVEs with no released fix.
 
 ## Compared with the other scanners
 

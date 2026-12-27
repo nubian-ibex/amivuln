@@ -5405,3 +5405,27 @@ async fn without_rockys_advisories_the_result_is_not_complete() {
     assert_eq!(code, Some(0), "{v}");
     assert_eq!(errata_status(&v), "skipped", "{v}");
 }
+
+/// Alpine lists released fixes only, and the result says so instead of reading
+/// as a clean bill (ADR-0043). Nothing fails: there is nothing to ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alpine_result_says_it_is_a_lower_bound() {
+    let (_server, home) = ubuntu_osv().await;
+    for (distro, said) in [("alpine:3.22", true), ("ubuntu:98.10", false)] {
+        let (_code, v) = ask_ubuntu(&home, distro, "openssl@0.0.1-r0").await;
+        let note = v["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "alpine-unfixed");
+        assert_eq!(note.is_some(), said, "{v}");
+        if let Some(note) = note {
+            assert_eq!(note["status"], "skipped", "{v}");
+            assert_eq!(note["required"], false, "{v}");
+            assert!(
+                note["detail"].as_str().unwrap().contains("lower bound"),
+                "{v}"
+            );
+        }
+    }
+}
