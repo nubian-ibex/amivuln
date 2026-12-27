@@ -4,6 +4,7 @@
 
 use amivuln_sources::fetch::fetch_after_failure;
 use amivuln_sources::http::{HttpError, Response};
+use amivuln_sources::osv::UbuntuRecord;
 
 use super::{
     Config, DistroData, Duration, Ecosystem, FetchError, Fetched, Fetcher, OsvData, PackageRef,
@@ -271,11 +272,14 @@ pub(super) async fn fetch_advisories(
     (entries, status, age)
 }
 
-/// Gives the CVEs of Ubuntu packages that no matched advisory rates, other than
-/// by a CVSS 4 vector, the priority of their `UBUNTU-CVE-*` record. A security
-/// notice (`USN-*`) states none, and OSV does not return the CVE's record for a
-/// release it has no entry for. One document per such CVE; one that has no
-/// record keeps what it had, one whose record cannot be read fails the source.
+/// Reads the `UBUNTU-CVE-*` record of the CVEs of Ubuntu packages that no
+/// matched advisory rates, other than by a CVSS 4 vector: those only a security
+/// notice (`USN-*`) named, because OSV does not return the CVE's record for a
+/// release it has no entry for. The record gives the priority, and when it
+/// does not list the package on this release the notice, which covers several,
+/// cannot tell that the CVE applies (ADR-0042). One document per such CVE; one
+/// that has no record keeps what it had, one whose record cannot be read fails
+/// the source.
 async fn rate_ubuntu_findings(
     f: &Fetcher<'_>,
     base: &str,
@@ -303,8 +307,8 @@ async fn rate_ubuntu_findings(
     let mut results: Vec<_> =
         futures_util::stream::iter(unrated.into_iter().take(MAX_OSV_ADVISORIES))
             .map(|cve| async move {
-                let rating = fetch_ubuntu_priority(f, base, &cve).await;
-                (cve, rating)
+                let record = fetch_ubuntu_record(f, base, &cve).await;
+                (cve, record)
             })
             .buffer_unordered(ADVISORY_PARALLEL)
             .collect()
@@ -312,16 +316,14 @@ async fn rate_ubuntu_findings(
     // In CVE order, whatever order they arrived in.
     results.sort_by(|(a, _), (b, _)| a.cmp(b));
     let mut age = Duration::ZERO;
-    for (cve, rating) in results {
-        match rating {
-            Ok((rating, fetched, old)) => {
+    for (cve, record) in results {
+        match record {
+            Ok((record, fetched, old)) => {
                 status = worse(status, fetched);
                 age = age.max(old);
-                let Some(rating) = rating else { continue };
+                let Some(record) = record else { continue };
                 for ((_, p), data) in packages.iter().zip(per_package.iter_mut()) {
-                    if matches!(p.ecosystem, Ecosystem::Ubuntu(_)) && data.knows(&cve) {
-                        data.rate(&cve, &rating);
-                    }
+                    apply_ubuntu_record(p, data, &cve, &record);
                 }
             }
             Err(why) => {
@@ -335,17 +337,37 @@ async fn rate_ubuntu_findings(
     (status, age)
 }
 
+/// What one CVE's record says about one package of the run.
+fn apply_ubuntu_record(pkg: &PackageRef, data: &mut OsvData, cve: &str, record: &UbuntuRecord) {
+    if !matches!(pkg.ecosystem, Ecosystem::Ubuntu(_)) || !data.knows(cve) {
+        return;
+    }
+    // Rated here means an advisory of this release states it: the record was
+    // matched, or this package did not need it.
+    let unrated = data.stated_severity_for(cve, pkg.osv_name()).is_none();
+    let release = pkg.ecosystem.osv_ecosystems().into_iter().find_map(|e| {
+        let rest = e.strip_prefix("Ubuntu:")?;
+        rest.split(':').find(|p| p.contains('.')).map(str::to_owned)
+    });
+    if unrated && release.is_some_and(|r| record.leaves_out(&r, pkg.osv_name())) {
+        data.doubt(cve);
+    }
+    if let Some(priority) = &record.priority {
+        data.rate(cve, priority);
+    }
+}
+
 /// The body cached for a record OSV has none of. No record looks like it.
 const ABSENT_RECORD: &[u8] = b"{\"amivuln\":\"no Ubuntu record\"}";
 
-/// The priority of one CVE's Ubuntu record, with the status and age of the
+/// One CVE's Ubuntu record, with the status and age of the
 /// document. No record at all is an answer, not a failure, and is remembered,
 /// so an offline run with the same cache stays complete.
-async fn fetch_ubuntu_priority(
+async fn fetch_ubuntu_record(
     f: &Fetcher<'_>,
     base: &str,
     cve: &str,
-) -> Result<(Option<String>, SourceStatus, Duration), String> {
+) -> Result<(Option<UbuntuRecord>, SourceStatus, Duration), String> {
     let Some(id) = amivuln_sources::osv::ubuntu_record_id(cve) else {
         return Ok((None, SourceStatus::Ok, Duration::ZERO));
     };
@@ -353,8 +375,8 @@ async fn fetch_ubuntu_priority(
     let url = format!("{base}/v1/vulns/{id}");
     match fetch_cached_body(&f.ctx(), &key, &url, None).await {
         Ok(doc) if doc.body == ABSENT_RECORD => Ok((None, doc.status, doc.age)),
-        Ok(doc) => amivuln_sources::osv::ubuntu_priority(&doc.body, cve)
-            .map(|rating| (rating, doc.status, doc.age))
+        Ok(doc) => amivuln_sources::osv::ubuntu_record(&doc.body, cve)
+            .map(|record| (record, doc.status, doc.age))
             .map_err(|e| e.to_string()),
         Err(FetchError::Unavailable(HttpError::Status(404))) => {
             // A cache write that fails only costs the next run a request.

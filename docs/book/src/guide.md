@@ -66,7 +66,10 @@ An Ubuntu security notice (`USN-*`) states no priority, and OSV answers with it
 alone when the CVE's own record has no entry for the release. For a CVE no
 matched advisory rates, or rates only by a CVSS 4.0 vector, amivuln reads the
 priority from that record (`UBUNTU-CVE-*`), one document per CVE, cached like
-any advisory. It changes no verdict or fixed version. A record that cannot be
+any advisory. A notice covers several releases and lists the CVEs of all of
+them, so when the record lists Ubuntu packages but not this source package on
+this release, the CVE is shown as unverified, not as affected (ADR-0042). A
+record that cannot be
 read makes the result incomplete, so offline use needs a cache or offline
 database built by a version that reads it.
 

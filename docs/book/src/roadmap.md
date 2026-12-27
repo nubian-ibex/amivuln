@@ -161,10 +161,6 @@ above so that it sees the final code. All of it is still open:
 
 Found while testing and not fixed yet.
 
-- On Ubuntu, a CVE that only a security notice (`USN-*`) names is reported for
-  every release the notice covers, also where Ubuntu says the release is not
-  affected (49 false positives on curl and OpenSSL of 24.04,
-  `bench/README.md`).
 - On AlmaLinux, a fix that Red Hat lists and AlmaLinux's errata do not is
   invisible, and the result reads complete.
 - On Alpine, a CVE with no released fix is not reported (Alpine's database does

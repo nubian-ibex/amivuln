@@ -302,6 +302,11 @@ pub fn osv_assess(
         let Some(mut verdict) = judge(pkg, osv, builds, &cve) else {
             continue;
         };
+        // Named by an advisory of several releases that the CVE's own record
+        // does not confirm for this one (ADR-0042).
+        if osv.is_doubted(&cve) && matches!(verdict, Verdict::Affected { .. }) {
+            verdict = Verdict::Unverified;
+        }
         apply_vex(&mut verdict, vex, &cve);
         by_cve.insert(cve, verdict);
     }

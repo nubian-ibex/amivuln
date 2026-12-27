@@ -11,7 +11,7 @@
 //!
 //! Querying sends only package name, ecosystem and version.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -447,13 +447,34 @@ fn package_urgencies(raw: &RawVuln, ecosystem: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The priority of one CVE's record Ubuntu files under the CVE id: `None` for
-/// a withdrawn record, another one, or one that states no priority.
+/// What Ubuntu's record of one CVE, filed under the CVE id, says.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct UbuntuRecord {
+    /// Ubuntu's priority, when stated.
+    pub priority: Option<String>,
+    /// The `(ecosystem, source package)` pairs the record lists.
+    listed: Vec<(String, String)>,
+}
+
+impl UbuntuRecord {
+    /// Whether the record lists packages of Ubuntu and `package` of `release`
+    /// (such as `24.04`) is not one of them. Ubuntu Pro counts as the release.
+    #[must_use]
+    pub fn leaves_out(&self, release: &str, package: &str) -> bool {
+        !self.listed.is_empty()
+            && !self.listed.iter().any(|(ecosystem, name)| {
+                name == package && ecosystem.split(':').any(|part| part == release)
+            })
+    }
+}
+
+/// Reads one record Ubuntu files under a CVE id: `None` for a withdrawn record
+/// or another one.
 ///
 /// # Errors
 ///
 /// Fails on oversized or malformed input.
-pub fn ubuntu_priority(bytes: &[u8], cve: &str) -> Result<Option<String>, OsvError> {
+pub fn ubuntu_record(bytes: &[u8], cve: &str) -> Result<Option<UbuntuRecord>, OsvError> {
     if bytes.len() > MAX_ADVISORY_BYTES {
         return Err(OsvError::TooLarge(bytes.len()));
     }
@@ -461,11 +482,19 @@ pub fn ubuntu_priority(bytes: &[u8], cve: &str) -> Result<Option<String>, OsvErr
     if raw.withdrawn.is_some() || raw.id.strip_prefix("UBUNTU-") != Some(cve) {
         return Ok(None);
     }
-    Ok(raw
+    let priority = raw
         .severity
         .iter()
         .find(|s| s.kind == "Ubuntu")
-        .and_then(|s| rating_word(&s.score)))
+        .and_then(|s| rating_word(&s.score));
+    let listed = raw
+        .affected
+        .into_iter()
+        .filter_map(|a| a.package)
+        .filter(|p| p.ecosystem.starts_with("Ubuntu:"))
+        .map(|p| (p.ecosystem, p.name))
+        .collect();
+    Ok(Some(UbuntuRecord { priority, listed }))
 }
 
 /// The highest of the textual severities given.
@@ -554,6 +583,9 @@ pub struct OsvData {
     by_cve: BTreeMap<String, Vec<Arc<OsvEntry>>>,
     /// Ratings stated apart from the advisories, for CVEs they leave unrated.
     ratings: BTreeMap<String, String>,
+    /// CVEs a matched advisory names and the distribution's own record of the
+    /// CVE does not confirm for the release (ADR-0042).
+    doubted: BTreeSet<String>,
 }
 
 impl OsvData {
@@ -658,6 +690,7 @@ impl OsvData {
         Self {
             by_cve,
             ratings: BTreeMap::new(),
+            doubted: BTreeSet::new(),
         }
     }
 
@@ -710,6 +743,17 @@ impl OsvData {
                 .map(|(_, rating)| rating.as_str())
                 .or_else(|| e.severity.as_deref().filter(|_| !e.severity_from_cvss4))
         }))
+    }
+
+    /// Marks a CVE as one the advisories here cannot confirm for this release.
+    pub fn doubt(&mut self, cve: &str) {
+        self.doubted.insert(cve.to_owned());
+    }
+
+    /// Whether [`Self::doubt`] was said of the CVE.
+    #[must_use]
+    pub fn is_doubted(&self, cve: &str) -> bool {
+        self.doubted.contains(cve)
     }
 
     /// Rates a CVE no advisory here rates; it changes nothing else about it.
