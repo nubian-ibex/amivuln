@@ -41,8 +41,8 @@ use crate::pipeline::{
 mod apollo;
 mod inputs;
 mod osv;
+mod rebuild;
 mod resolve;
-mod rocky;
 mod sources;
 mod support;
 mod unpatched;
@@ -432,6 +432,24 @@ fn mark_alma_10(resolved: &[(String, PackageRef)], sources: &mut [SourceReport])
     }
 }
 
+/// Alpine's security database lists only the fixes it has released, so a CVE
+/// with no fix yet is not seen (ADR-0043): said, so that a clean result is not
+/// read as more than it is. Nothing could be asked, so it fails nothing.
+fn alpine_lower_bound(reports: &[TargetReport]) -> Option<SourceReport> {
+    let alpine = reports
+        .iter()
+        .any(|t| matches!(t.package.ecosystem, Ecosystem::Alpine(_)));
+    alpine.then(|| {
+        let why = "Alpine's security database lists released fixes only, so a CVE with no fix yet is not seen: the result is a lower bound";
+        report_of(
+            SourceId::AlpineUnfixed,
+            false,
+            SourceStatus::Skipped(why.to_owned()),
+            Duration::ZERO,
+        )
+    })
+}
+
 /// Red Hat's OVAL file of each release among the packages, whatever the host
 /// is. It is read before they are judged: it tells the stream of a module fix.
 async fn load_unfixed(
@@ -573,8 +591,9 @@ async fn gather(
         vex,
     );
 
-    sources.extend(rocky::add_fixes(fetcher, cfg, &mut reports, &unfixed, vex).await);
+    sources.extend(rebuild::add_fixes(fetcher, cfg, &mut reports, &unfixed, vex).await);
     sources.extend(add_unfixed(unfixed, &mut reports, vex));
+    sources.extend(alpine_lower_bound(&reports));
 
     // KEV and EPSS know CVE ids only; a language advisory without a CVE alias
     // keeps its own id and is not looked up there.

@@ -165,7 +165,8 @@
             "redhat-oval",
             "apollo",
             "alma-errata",
-            "rocky-errata"
+            "rocky-errata",
+            "alpine-unfixed"
           ]
         },
         "status": {

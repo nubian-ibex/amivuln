@@ -161,10 +161,8 @@ above so that it sees the final code. All of it is still open:
 
 Found while testing and not fixed yet.
 
-- On AlmaLinux, a fix that Red Hat lists and AlmaLinux's errata do not is
-  invisible, and the result reads complete.
-- On Alpine, a CVE with no released fix is not reported (Alpine's database does
-  not list it), and the result reads complete.
+- On Alpine, a CVE with no released fix is not reported, because Alpine's
+  database does not list it. The output says so (`alpine-unfixed`, ADR-0043).
 - On Rocky Linux 10, a fix that neither OSV's copy of the advisories nor
   Rocky's own updateinfo names is invisible: Red Hat publishes no OVAL file for
   the release to check them against (8 and 9 are checked, ADR-0040).
