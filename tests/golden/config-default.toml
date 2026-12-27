@@ -67,3 +67,8 @@ fallback = []
 enabled = true
 required = true
 fallback = []
+
+[sources.rocky_errata]
+enabled = true
+required = true
+fallback = []

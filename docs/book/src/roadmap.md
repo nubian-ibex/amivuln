@@ -160,10 +160,9 @@ above so that it sees the final code. All of it is still open:
 
 Found while testing and not fixed yet.
 
-- On Rocky Linux, a fix that reached the rebuild without an advisory OSV
-  names it in is invisible: on `rockylinux:9.3` ten CVEs of OpenSSL and curl
-  are not reported, and the result reads complete (`bench/README.md`,
-  2026-12-27).
+- On Rocky Linux 10, a fix that neither OSV's copy of the advisories nor
+  Rocky's own updateinfo names is invisible: Red Hat publishes no OVAL file for
+  the release to check them against (8 and 9 are checked, ADR-0040).
 - CentOS Stream (`ID=centos`) is not supported, as a host or a container.
 - The rpm database of a container is read by amivuln when it is sqlite
   (ADR-0037) or Berkeley DB (ADR-0038); the `ndb` format of openSUSE still needs

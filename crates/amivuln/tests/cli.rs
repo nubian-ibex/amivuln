@@ -1803,6 +1803,7 @@ async fn rhel_unfixed_cves_come_from_the_oval_file_and_are_cached() {
         format!(
             "[network]\nallow_insecure_http = true\n[sources.distro]\nurl = \"{0}/osv\"\n\
              [sources.rhel_unpatched]\nurl = \"{0}\"\n\
+             [sources.rocky_errata]\nenabled = false\nrequired = false\n\
              [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
             server.uri()
         ),
@@ -3426,7 +3427,7 @@ async fn rhel10_osv() -> (MockServer, tempfile::TempDir) {
     std::fs::write(
         home.path().join("cfg.toml"),
         format!(
-            "[network]\nallow_insecure_http = true\n[sources.distro]\nurl = \"{}\"\n\
+            "[network]\nallow_insecure_http = true\n[sources.rocky_errata]\nenabled = false\nrequired = false\n[sources.distro]\nurl = \"{}\"\n\
              [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n\
              [sources.rhel_unpatched]\nenabled = false\n",
             server.uri()
@@ -3602,7 +3603,7 @@ async fn el10_osv(ecosystem: &str, required: bool) -> (MockServer, tempfile::Tem
     std::fs::write(
         home.path().join("cfg.toml"),
         format!(
-            "[network]\nallow_insecure_http = true\nretries = 0\n[sources.distro]\nurl = \"{0}\"\n\
+            "[network]\nallow_insecure_http = true\nretries = 0\n[sources.rocky_errata]\nenabled = false\nrequired = false\n[sources.distro]\nurl = \"{0}\"\n\
              fallback = [\"{0}/mirror\"]\nrequired = {required}\n\
              [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
             server.uri()
@@ -3688,7 +3689,7 @@ async fn rocky_module_server(apollo_answers: bool) -> (MockServer, tempfile::Tem
     std::fs::write(
         home.path().join("cfg.toml"),
         format!(
-            "[network]\nallow_insecure_http = true\nretries = 0\n[sources.distro]\nurl = \"{0}/osv\"\n\
+            "[network]\nallow_insecure_http = true\nretries = 0\n[sources.rocky_errata]\nenabled = false\nrequired = false\n[sources.distro]\nurl = \"{0}/osv\"\n\
              [sources.rocky_modules]\nrequired = true\nurl = \"{0}\"\n\
              [sources.rhel_unpatched]\nenabled = false\n\
              [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
@@ -5271,4 +5272,106 @@ fn an_unread_container_on_an_unknown_host_names_the_container() {
         err.contains("--container amivuln-no-such-container"),
         "{err}"
     );
+}
+
+/// A Rocky Linux package below a fix that only Rocky's updateinfo names
+/// (ADR-0040), against an OSV that names another CVE of it.
+async fn rocky_errata_scan(extra: &str, published: bool) -> (Option<i32>, serde_json::Value) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/querybatch"))
+        .respond_with(|req: &wiremock::Request| {
+            let asked: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let count = asked
+                .get("queries")
+                .and_then(serde_json::Value::as_array)
+                .unwrap()
+                .len();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "results": vec![serde_json::json!({"vulns": [{"id": "RLSA-2026:9"}]}); count]
+            }))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/vulns/RLSA-2026:9"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "RLSA-2026:9",
+            "upstream": ["CVE-2026-0001"],
+            "affected": [{
+                "package": {"name": "openssl", "ecosystem": "Rocky Linux:9"},
+                "ranges": [{"type": "ECOSYSTEM", "events": [
+                    {"introduced": "0"}, {"fixed": "1:3.0.7-30.el9"}
+                ]}]
+            }]
+        })))
+        .mount(&server)
+        .await;
+    if published {
+        Mock::given(method("GET"))
+            .and(path_regex(
+                "^/api/v3/updateinfo/rocky-linux/9/[A-Za-z]+/updateinfo.xml$",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                "<updates><update><id>RLSA-2026:1</id><severity>Important</severity>\
+                 <references><reference id=\"CVE-2026-0007\" type=\"cve\"/></references>\
+                 <pkglist><collection><package name=\"openssl\" arch=\"x86_64\" epoch=\"1\" \
+                 version=\"3.5.8\" release=\"1.el9_8\"/></collection></pkglist></update></updates>",
+            ))
+            .mount(&server)
+            .await;
+    }
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("cfg.toml"),
+        format!(
+            "[network]\nallow_insecure_http = true\nretries = 0\n\
+             [sources.distro]\nurl = \"{0}\"\n[sources.rocky_errata]\nurl = \"{0}\"\n{extra}\
+             [sources.rhel_unpatched]\nenabled = false\n\
+             [sources.kev]\nenabled = false\n[sources.epss]\nenabled = false\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    ask_ubuntu(
+        &home,
+        "rocky:9",
+        "pkg:rpm/rocky/openssl@3.0.7-24.el9?epoch=1&upstream=openssl-3.0.7-24.el9.src.rpm",
+    )
+    .await
+}
+
+fn errata_status(v: &serde_json::Value) -> &str {
+    v["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "rocky-errata")
+        .and_then(|s| s["status"].as_str())
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rocky_fix_that_osv_leaves_out_is_reported() {
+    let (code, v) = rocky_errata_scan("", true).await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(errata_status(&v), "ok", "{v}");
+    // Sorted by severity: the one only Rocky names is rated, OSV's is not.
+    let findings = &v["targets"][0]["findings"];
+    assert_eq!(findings[0]["id"], "CVE-2026-0007", "{v}");
+    assert_eq!(findings[1]["id"], "CVE-2026-0001", "{v}");
+    assert!(findings[0].to_string().contains("1:3.5.8-1.el9_8"), "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_rockys_advisories_the_result_is_not_complete() {
+    let (code, v) = rocky_errata_scan("required = true\n", false).await;
+    assert_eq!(code, Some(2), "{v}");
+    assert_eq!(v["complete"], false, "{v}");
+    assert_eq!(errata_status(&v), "failed", "{v}");
+    // Turned off by the user, it is said and does not fail the run.
+    let (code, v) = rocky_errata_scan("enabled = false\nrequired = false\n", false).await;
+    assert_eq!(code, Some(0), "{v}");
+    assert_eq!(errata_status(&v), "skipped", "{v}");
 }

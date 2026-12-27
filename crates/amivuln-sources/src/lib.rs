@@ -14,6 +14,7 @@ mod cvss;
 pub mod epss;
 pub mod fedora;
 pub mod fetch;
+pub mod fixes;
 pub mod glsa;
 pub mod http;
 pub mod kev;
@@ -23,6 +24,7 @@ pub mod redact;
 pub mod redhat;
 pub mod redhat_oval;
 pub mod resilience;
+pub mod rocky;
 
 /// True for identifiers shaped like `CVE-YYYY-NNNN...`. Identifiers from the
 /// network that do not match are dropped rather than shown to the user.

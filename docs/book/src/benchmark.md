@@ -133,11 +133,14 @@ false positives and false negatives, after the hand review:
 | Trivy | 187 | 56 | 31 |
 | cve-bin-tool | 197 | 60 | 21 |
 
-amivuln misses more than Grype, all of it on Rocky Linux: ten of its 14 are
+amivuln missed more than Grype, all of it on Rocky Linux: ten of its 14 were
 CVEs Red Hat records as fixed in a newer package and the Rocky advisories in
-OSV do not name, and the result still reads complete. The method, the raw
-numbers without the hand review and the limitations are in `bench/README.md`
-in the repository.
+OSV do not name, and the result still read complete. Since then amivuln also
+reads Rocky's updateinfo and the fixes of Red Hat's OVAL file (ADR-0040). The
+Rocky Linux image scanned again on the same day against the same truth scores
+like Grype on all three packages, which brings amivuln to 214 true, 57 false
+and 4 missed. The method, the raw numbers without the hand review and the
+limitations are in `bench/README.md` in the repository.
 
 ## Compared with the other scanners
 

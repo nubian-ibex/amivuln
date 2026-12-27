@@ -904,6 +904,7 @@ mod tests {
             RedHatOval,
             Apollo,
             AlmaErrata,
+            RockyErrata,
         ]
     }
 

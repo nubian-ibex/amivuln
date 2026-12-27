@@ -339,7 +339,7 @@ pub(crate) fn rocky_cut_epoch(eco: Ecosystem, version: &str) -> Option<(&str, St
 
 /// `fix` with the epoch of `pkg` where the errata cut it: compared as written,
 /// every old build would read as patched.
-fn restore_epoch(pkg: &PackageRef, fix: &str) -> String {
+pub(crate) fn restore_epoch(pkg: &PackageRef, fix: &str) -> String {
     let installed = pkg.version.to_string();
     let Some((epoch, written)) = rocky_cut_epoch(pkg.ecosystem, &installed) else {
         return fix.to_owned();
@@ -350,7 +350,7 @@ fn restore_epoch(pkg: &PackageRef, fix: &str) -> String {
     }
 }
 
-fn rpm_version(text: &str) -> Version {
+pub(crate) fn rpm_version(text: &str) -> Version {
     Version::Rpm(text.parse().unwrap_or_else(|never| match never {}))
 }
 
