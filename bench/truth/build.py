@@ -12,7 +12,9 @@ usage: python3 -I build.py curl|openssl|glibc VERSION UPSTREAM SOURCE_DIR OVERRI
               openssl: the secjson directory of github.com/openssl/release-metadata
               glibc: the advisories directory of the glibc repository
   SOURCE_DIR  the unpacked distro source package of the installed version:
-              debian/ (patches and changelog) or the files of a source RPM
+              debian/ (patches and changelog), the files of a source RPM, or an
+              Alpine aports package directory (only its *.patch files are read, so
+              not the APKBUILD secfixes that Alpine's security database comes from)
   OVERRIDES   TSV of "build<TAB>CVE<TAB>class<TAB>reason" decided by hand,
               for example code that is not in this build (other platform, other
               TLS or SSH backend, disabled)

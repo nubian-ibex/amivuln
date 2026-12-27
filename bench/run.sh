@@ -45,6 +45,8 @@ grep -v '^#' "$truth" | cut -f1 | sort -u >"$out/truth.all"
 
 cid=$(podman create -q "$image" true)
 trap 'podman rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+# An earlier export can hold read-only directories.
+[ ! -d "$out/rootfs" ] || chmod -R u+rwX "$out/rootfs"
 rm -rf "${out:?}/rootfs" && mkdir -p "$out/rootfs"
 podman export "$cid" | tar -x -C "$out/rootfs" --exclude=dev 2>/dev/null || true
 

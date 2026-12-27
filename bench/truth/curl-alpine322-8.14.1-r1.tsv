@@ -1,0 +1,260 @@
+# alpine-curl: curl 8.14.1. Built by bench/truth/build.py.
+# Columns: CVE, class, evidence.
+CVE-2000-0973	out	upstream range
+CVE-2003-1605	out	upstream range
+CVE-2005-0490	out	upstream range
+CVE-2005-3185	out	upstream range
+CVE-2005-4077	out	upstream range
+CVE-2006-1061	out	upstream range
+CVE-2007-3564	out	upstream range
+CVE-2009-0037	out	upstream range
+CVE-2009-2417	out	upstream range
+CVE-2010-0734	out	upstream range
+CVE-2010-3842	out	upstream range
+CVE-2011-2192	out	upstream range
+CVE-2011-3389	out	upstream range
+CVE-2012-0036	out	upstream range
+CVE-2013-0249	out	upstream range
+CVE-2013-1944	out	upstream range
+CVE-2013-2174	out	upstream range
+CVE-2013-4545	out	upstream range
+CVE-2013-6422	out	upstream range
+CVE-2014-0015	out	upstream range
+CVE-2014-0138	out	upstream range
+CVE-2014-0139	out	upstream range
+CVE-2014-1263	out	upstream range
+CVE-2014-2522	out	upstream range
+CVE-2014-3613	out	upstream range
+CVE-2014-3620	out	upstream range
+CVE-2014-3707	out	upstream range
+CVE-2014-8150	out	upstream range
+CVE-2014-8151	out	upstream range
+CVE-2015-3143	out	upstream range
+CVE-2015-3144	out	upstream range
+CVE-2015-3145	out	upstream range
+CVE-2015-3148	out	upstream range
+CVE-2015-3153	out	upstream range
+CVE-2015-3236	out	upstream range
+CVE-2015-3237	out	upstream range
+CVE-2016-0754	out	upstream range
+CVE-2016-0755	out	upstream range
+CVE-2016-3739	out	upstream range
+CVE-2016-4802	out	upstream range
+CVE-2016-5419	out	upstream range
+CVE-2016-5420	out	upstream range
+CVE-2016-5421	out	upstream range
+CVE-2016-7141	out	upstream range
+CVE-2016-7167	out	upstream range
+CVE-2016-8615	out	upstream range
+CVE-2016-8616	out	upstream range
+CVE-2016-8617	out	upstream range
+CVE-2016-8618	out	upstream range
+CVE-2016-8619	out	upstream range
+CVE-2016-8620	out	upstream range
+CVE-2016-8621	out	upstream range
+CVE-2016-8622	out	upstream range
+CVE-2016-8623	out	upstream range
+CVE-2016-8624	out	upstream range
+CVE-2016-8625	out	upstream range
+CVE-2016-9586	out	upstream range
+CVE-2016-9594	out	upstream range
+CVE-2016-9952	out	upstream range
+CVE-2016-9953	out	upstream range
+CVE-2017-2629	out	upstream range
+CVE-2017-7407	out	upstream range
+CVE-2017-7468	out	upstream range
+CVE-2017-8816	out	upstream range
+CVE-2017-8817	out	upstream range
+CVE-2017-8818	out	upstream range
+CVE-2017-9502	out	upstream range
+CVE-2017-1000099	out	upstream range
+CVE-2017-1000100	out	upstream range
+CVE-2017-1000101	out	upstream range
+CVE-2017-1000254	out	upstream range
+CVE-2017-1000257	out	upstream range
+CVE-2018-0500	out	upstream range
+CVE-2018-14618	out	upstream range
+CVE-2018-16839	out	upstream range
+CVE-2018-16840	out	upstream range
+CVE-2018-16842	out	upstream range
+CVE-2018-16890	out	upstream range
+CVE-2018-1000005	out	upstream range
+CVE-2018-1000007	out	upstream range
+CVE-2018-1000120	out	upstream range
+CVE-2018-1000121	out	upstream range
+CVE-2018-1000122	out	upstream range
+CVE-2018-1000300	out	upstream range
+CVE-2018-1000301	out	upstream range
+CVE-2019-3822	out	upstream range
+CVE-2019-3823	out	upstream range
+CVE-2019-5435	out	upstream range
+CVE-2019-5436	out	upstream range
+CVE-2019-5443	out	upstream range
+CVE-2019-5481	out	upstream range
+CVE-2019-5482	out	upstream range
+CVE-2020-8169	out	upstream range
+CVE-2020-8177	out	upstream range
+CVE-2020-8231	out	upstream range
+CVE-2020-8284	out	upstream range
+CVE-2020-8285	out	upstream range
+CVE-2020-8286	out	upstream range
+CVE-2021-22876	out	upstream range
+CVE-2021-22890	out	upstream range
+CVE-2021-22897	out	upstream range
+CVE-2021-22898	out	upstream range
+CVE-2021-22901	out	upstream range
+CVE-2021-22922	out	upstream range
+CVE-2021-22923	out	upstream range
+CVE-2021-22924	out	upstream range
+CVE-2021-22925	out	upstream range
+CVE-2021-22926	out	upstream range
+CVE-2021-22945	out	upstream range
+CVE-2021-22946	out	upstream range
+CVE-2021-22947	out	upstream range
+CVE-2022-22576	out	upstream range
+CVE-2022-27774	out	upstream range
+CVE-2022-27775	out	upstream range
+CVE-2022-27776	out	upstream range
+CVE-2022-27778	out	upstream range
+CVE-2022-27779	out	upstream range
+CVE-2022-27780	out	upstream range
+CVE-2022-27781	out	upstream range
+CVE-2022-27782	out	upstream range
+CVE-2022-30115	out	upstream range
+CVE-2022-32205	out	upstream range
+CVE-2022-32206	out	upstream range
+CVE-2022-32207	out	upstream range
+CVE-2022-32208	out	upstream range
+CVE-2022-32221	out	upstream range
+CVE-2022-35252	out	upstream range
+CVE-2022-35260	out	upstream range
+CVE-2022-42915	out	upstream range
+CVE-2022-42916	out	upstream range
+CVE-2022-43551	out	upstream range
+CVE-2022-43552	out	upstream range
+CVE-2023-23914	out	upstream range
+CVE-2023-23915	out	upstream range
+CVE-2023-23916	out	upstream range
+CVE-2023-27533	out	upstream range
+CVE-2023-27534	out	upstream range
+CVE-2023-27535	out	upstream range
+CVE-2023-27536	out	upstream range
+CVE-2023-27537	out	upstream range
+CVE-2023-27538	out	upstream range
+CVE-2023-28319	out	upstream range
+CVE-2023-28320	out	upstream range
+CVE-2023-28321	out	upstream range
+CVE-2023-28322	out	upstream range
+CVE-2023-38039	out	upstream range
+CVE-2023-38545	out	upstream range
+CVE-2023-38546	out	upstream range
+CVE-2023-46218	out	upstream range
+CVE-2023-46219	out	upstream range
+CVE-2024-0853	out	upstream range
+CVE-2024-2004	out	upstream range
+CVE-2024-2379	out	upstream range
+CVE-2024-2398	out	upstream range
+CVE-2024-2466	out	upstream range
+CVE-2024-6197	out	upstream range
+CVE-2024-6874	out	upstream range
+CVE-2024-7264	out	upstream range
+CVE-2024-8096	out	upstream range
+CVE-2024-9681	out	upstream range
+CVE-2024-11053	out	upstream range
+CVE-2025-0167	out	upstream range
+CVE-2025-0665	out	upstream range
+CVE-2025-0725	out	upstream range
+CVE-2025-4947	out	upstream range
+CVE-2025-5025	out	upstream range
+CVE-2025-5399	out	upstream range
+CVE-2025-9086	affected	upstream range, no patch named
+CVE-2025-10148	affected	upstream range, no patch named
+CVE-2025-10966	not-built	wolfSSL or wolfSSH backend only
+CVE-2025-13034	not-built	GnuTLS build only
+CVE-2025-14017	not-built	LDAP not built (--disable-ldap)
+CVE-2025-14524	affected	upstream range, no patch named
+CVE-2025-14819	affected	upstream range, no patch named
+CVE-2025-15079	not-built	SSH protocols not built (--without-libssh2, no libssh)
+CVE-2025-15224	not-built	SSH protocols not built (--without-libssh2, no libssh)
+CVE-2026-1965	affected	upstream range, no patch named
+CVE-2026-3783	affected	upstream range, no patch named
+CVE-2026-3784	affected	upstream range, no patch named
+CVE-2026-3805	affected	upstream range, no patch named
+CVE-2026-4873	affected	upstream range, no patch named
+CVE-2026-5545	affected	upstream range, no patch named
+CVE-2026-5773	affected	upstream range, no patch named
+CVE-2026-6253	affected	upstream range, no patch named
+CVE-2026-6276	affected	upstream range, no patch named
+CVE-2026-6429	affected	upstream range, no patch named
+CVE-2026-7009	out	upstream range
+CVE-2026-7168	affected	upstream range, no patch named
+CVE-2026-8286	affected	upstream range, no patch named
+CVE-2026-8458	affected	upstream range, no patch named
+CVE-2026-8924	affected	upstream range, no patch named
+CVE-2026-8925	out	upstream range
+CVE-2026-8926	affected	upstream range, no patch named
+CVE-2026-8927	affected	upstream range, no patch named
+CVE-2026-8932	affected	upstream range, no patch named
+CVE-2026-9079	affected	upstream range, no patch named
+CVE-2026-9080	affected	upstream range, no patch named
+CVE-2026-9545	not-built	built without HTTP/3
+CVE-2026-9546	out	upstream range
+CVE-2026-9547	not-built	SSH protocols not built (--without-libssh2, no libssh)
+CVE-2026-10536	affected	upstream range, no patch named
+CVE-2026-11352	out	upstream range
+CVE-2026-11564	out	upstream range
+CVE-2026-11586	out	upstream range
+CVE-2026-11856	affected	upstream range, no patch named
+CVE-2026-12064	not-built	SSH protocols not built (--without-libssh2, no libssh)
+CVE-2026-13608	not-built	LDAP not built (--disable-ldap)
+CVE-2026-18924	affected	upstream range, no patch named
+CVE-2026-19931	affected	upstream range, no patch named
+CVE-2026-80229	affected	upstream range, no patch named
+CVE-2026-80230	affected	upstream range, no patch named
+CVE-2026-80231	not-built	Windows and macOS only
+CVE-2026-80255	affected	upstream range, no patch named
+CVE-2026-82208	not-built	wolfSSL or wolfSSH backend only
+CVE-2026-82209	affected	upstream range, no patch named
+CVE-2026-86409	affected	upstream range, no patch named
+CVE-2026-86410	not-built	SSH protocols not built (--without-libssh2, no libssh)
+CVE-2026-86411	out	upstream range
+CVE-2026-86412	out	upstream range
+CVE-2026-86413	out	upstream range
+CVE-2026-86414	affected	upstream range, no patch named
+CVE-2026-86415	out	upstream range
+CVE-2026-87861	out	upstream range
+CVE-2026-87862	affected	upstream range, no patch named
+CVE-2026-87863	affected	upstream range, no patch named
+CVE-2026-87864	affected	upstream range, no patch named
+CVE-2026-87865	not-built	SSH protocols not built (--without-libssh2, no libssh)
+CVE-2026-87866	not-built	wolfSSL or wolfSSH backend only
+CVE-2026-92386	affected	upstream range, no patch named
+CVE-2026-92387	affected	upstream range, no patch named
+CVE-2026-92388	affected	upstream range, no patch named
+CVE-2026-92389	affected	upstream range, no patch named
+CVE-2026-92390	affected	upstream range, no patch named
+CVE-2026-92391	affected	upstream range, no patch named
+CVE-2026-92392	affected	upstream range, no patch named
+CVE-2026-94265	out	upstream range
+CVE-2026-94266	affected	upstream range, no patch named
+CVE-2026-107928	not-built	GnuTLS build only
+CVE-2026-107929	affected	upstream range, no patch named
+CVE-2026-111480	affected	upstream range, no patch named
+CVE-2026-111481	affected	upstream range, no patch named
+CVE-2026-111482	not-built	SSH protocols not built (--without-libssh2, no libssh)
+CVE-2026-111483	out	upstream range
+CVE-2026-111484	out	upstream range
+CVE-2026-111878	affected	upstream range, no patch named
+CVE-2026-111950	affected	upstream range, no patch named
+CVE-2026-111951	affected	upstream range, no patch named
+CVE-2026-111952	affected	upstream range, no patch named
+CVE-2026-111953	out	upstream range
+CVE-2026-111954	affected	upstream range, no patch named
+CVE-2026-115528	not-built	wolfSSL or wolfSSH backend only
+CVE-2026-115529	out	upstream range
+CVE-2026-124332	not-built	Windows or Schannel only
+CVE-2026-124333	affected	upstream range, no patch named
+CVE-2026-124334	not-built	SSH protocols not built (--without-libssh2, no libssh)
+CVE-2026-124335	not-built	Windows or Schannel only
+CVE-2026-125700	affected	upstream range, no patch named
+CVE-2026-125701	out	upstream range

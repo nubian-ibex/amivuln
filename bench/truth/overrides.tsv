@@ -3,7 +3,7 @@
 #
 # Classes decided by hand, which replace the ones build.py derives (except
 # "fixed"). Sources: the upstream advisory text, the build configuration
-# (debian/rules, curl.spec) and the patched source.
+# (debian/rules, curl.spec, APKBUILD) and the patched source.
 # Columns: build, CVE, class, reason.
 debian-curl	CVE-2026-124332	not-built	Windows or Schannel only
 debian-curl	CVE-2026-115528	not-built	wolfSSL or wolfSSH backend only
@@ -63,3 +63,70 @@ debian-glibc	CVE-2025-5702	not-built	PowerPC only
 debian-glibc	CVE-2025-5745	not-built	PowerPC only
 rocky-glibc	CVE-2025-5702	not-built	PowerPC only
 rocky-glibc	CVE-2025-5745	not-built	PowerPC only
+alma-curl	CVE-2026-124332	not-built	Windows or Schannel only
+alma-curl	CVE-2026-115528	not-built	wolfSSL or wolfSSH backend only
+alma-curl	CVE-2026-87866	not-built	wolfSSL or wolfSSH backend only
+alma-curl	CVE-2025-10966	not-built	wolfSSL or wolfSSH backend only
+alma-curl	CVE-2025-0725	not-built	needs zlib 1.2.0.3 or older
+alma-curl	CVE-2021-22926	not-built	Secure Transport backend only
+alma-curl	CVE-2025-15224	not-built	SSH protocols not built (curl-minimal)
+alma-curl	CVE-2025-15079	not-built	SSH protocols not built (curl-minimal)
+alma-curl	CVE-2026-111482	not-built	SSH protocols not built (curl-minimal)
+alma-curl	CVE-2026-87865	not-built	SSH protocols not built (curl-minimal)
+alma-curl	CVE-2026-9547	not-built	SSH protocols not built (curl-minimal)
+alma-curl	CVE-2026-5773	not-built	SMB, TFTP, IMAP, LDAP or TELNET not built (curl-minimal)
+alma-curl	CVE-2026-92389	not-built	SMB, TFTP, IMAP, LDAP or TELNET not built (curl-minimal)
+alma-curl	CVE-2026-87864	not-built	SMB, TFTP, IMAP, LDAP or TELNET not built (curl-minimal)
+alma-curl	CVE-2025-14017	not-built	SMB, TFTP, IMAP, LDAP or TELNET not built (curl-minimal)
+alma-curl	CVE-2026-82209	not-built	built without libpsl (curl-minimal)
+alma-curl	CVE-2026-8924	not-built	built without libpsl (curl-minimal)
+alma-curl	CVE-2024-9681	not-built	built with HSTS disabled
+alma-curl	CVE-2021-22922	not-built	built without libmetalink
+alma-curl	CVE-2021-22923	not-built	built without libmetalink
+alma-curl	CVE-2024-8096	not-built	GnuTLS build only
+alma-curl	CVE-2026-80231	not-built	Windows and macOS only
+alma-curl	CVE-2022-27781	not-built	NSS backend only
+alma-curl	CVE-2024-7264	not-built	GnuTLS, Schannel, Secure Transport and mbedTLS only
+alma-curl	CVE-2023-28320	not-built	synchronous resolver only, the build is threaded
+alma-curl	CVE-2021-22897	not-built	Windows or Schannel only
+alma-glibc	CVE-2023-5156	fixed	glibc-RHEL-2426-15.patch is the fix (bug 30843), no CVE named
+ubuntu-curl	CVE-2026-124332	not-built	Windows or Schannel only
+ubuntu-curl	CVE-2026-115528	not-built	wolfSSL or wolfSSH backend only
+ubuntu-curl	CVE-2026-87866	not-built	wolfSSL or wolfSSH backend only
+ubuntu-curl	CVE-2025-10966	not-built	wolfSSL or wolfSSH backend only
+ubuntu-curl	CVE-2025-5025	not-built	wolfSSL or wolfSSH backend only
+ubuntu-curl	CVE-2024-2466	not-built	mbedTLS backend only
+ubuntu-curl	CVE-2025-0725	not-built	needs zlib 1.2.0.3 or older
+ubuntu-curl	CVE-2026-80231	not-built	Windows and macOS only
+ubuntu-curl	CVE-2024-7264	not-built	GnuTLS, Schannel, Secure Transport and mbedTLS only
+ubuntu-curl	CVE-2026-107928	not-built	GnuTLS build only
+ubuntu-curl	CVE-2024-8096	not-built	GnuTLS build only
+ubuntu-curl	CVE-2026-111482	not-built	libssh2 backend only, the build uses libssh
+ubuntu-curl	CVE-2026-87865	not-built	libssh2 backend only, the build uses libssh
+ubuntu-curl	CVE-2026-124334	not-built	libssh2 backend only, the build uses libssh
+alpine-curl	CVE-2026-124332	not-built	Windows or Schannel only
+alpine-curl	CVE-2026-124335	not-built	Windows or Schannel only
+alpine-curl	CVE-2026-115528	not-built	wolfSSL or wolfSSH backend only
+alpine-curl	CVE-2026-87866	not-built	wolfSSL or wolfSSH backend only
+alpine-curl	CVE-2025-10966	not-built	wolfSSL or wolfSSH backend only
+alpine-curl	CVE-2026-82208	not-built	wolfSSL or wolfSSH backend only
+alpine-curl	CVE-2026-80231	not-built	Windows and macOS only
+alpine-curl	CVE-2026-107928	not-built	GnuTLS build only
+alpine-curl	CVE-2025-13034	not-built	GnuTLS build only
+alpine-curl	CVE-2026-9545	not-built	built without HTTP/3
+alpine-curl	CVE-2025-15224	not-built	SSH protocols not built (--without-libssh2, no libssh)
+alpine-curl	CVE-2025-15079	not-built	SSH protocols not built (--without-libssh2, no libssh)
+alpine-curl	CVE-2026-111482	not-built	SSH protocols not built (--without-libssh2, no libssh)
+alpine-curl	CVE-2026-87865	not-built	SSH protocols not built (--without-libssh2, no libssh)
+alpine-curl	CVE-2026-9547	not-built	SSH protocols not built (--without-libssh2, no libssh)
+alpine-curl	CVE-2026-86410	not-built	SSH protocols not built (--without-libssh2, no libssh)
+alpine-curl	CVE-2026-12064	not-built	SSH protocols not built (--without-libssh2, no libssh)
+alpine-curl	CVE-2026-124334	not-built	SSH protocols not built (--without-libssh2, no libssh)
+alpine-curl	CVE-2025-14017	not-built	LDAP not built (--disable-ldap)
+alpine-curl	CVE-2026-13608	not-built	LDAP not built (--disable-ldap)
+ubuntu-openssl	CVE-2026-31789	not-built	32-bit platforms only
+alpine-openssl	CVE-2025-9231	not-built	64-bit ARM only
+alpine-openssl	CVE-2026-54875	not-built	64-bit ARM and RISC-V only
+alpine-openssl	CVE-2026-31789	not-built	32-bit platforms only
+alma-openssl	CVE-2025-9231	not-built	64-bit ARM only
+ubuntu-glibc	CVE-2025-5702	not-built	PowerPC only

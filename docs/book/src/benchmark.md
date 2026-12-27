@@ -142,6 +142,23 @@ like Grype on all three packages, which brings amivuln to 214 true, 57 false
 and 4 missed. The method, the raw numbers without the hand review and the
 limitations are in `bench/README.md` in the repository.
 
+The same method on Ubuntu 24.04, Alpine 3.22 and AlmaLinux 9.5 images
+(2026-12-27, amivuln 1.10.0, reviewed truth, curl, OpenSSL and glibc or musl)
+is less favorable:
+
+| Tool | True | False | Missed (of 329) |
+| --- | --- | --- | --- |
+| amivuln | 267 | 143 | 62 |
+| Grype | 315 | 97 | 14 |
+| Trivy | 242 | 74 | 87 |
+
+cve-bin-tool did not detect two of the nine components and is compared on the
+other seven in `bench/README.md`. Most of amivuln's extra false positives are a
+known defect on Ubuntu: a security notice (USN) lists the CVEs of several
+releases and amivuln applies all of them to each. 50 of its misses are Alpine
+CVEs with no released fix, which Alpine's security database does not list, and
+the result still reads complete.
+
 ## Compared with the other scanners
 
 The comparison of 2026-12-05 (`bench/README.md` in the repository) runs

@@ -336,3 +336,145 @@ for example:
 python3 -I bench/truth/build.py curl 7.88.1 vuln.json SOURCE_DIR \
     bench/truth/overrides.tsv debian-curl
 ```
+
+## Result (2026-12-27, Ubuntu, Alpine and AlmaLinux)
+
+The method of the run above (truth from upstream advisories and distribution
+source packages, no tracker, OVAL or errata feed) on three more distributions.
+
+- Ubuntu 24.04: `docker.io/library/ubuntu:noble-20240423`
+  (`sha256:28a2b328...`) with `curl`, `ca-certificates` and `openssl` installed
+  from `snapshot.ubuntu.com/ubuntu/20240501T000000Z` (pockets `noble`,
+  `noble-updates`, `noble-security`): curl 8.5.0-2ubuntu10.1, OpenSSL
+  3.0.13-0ubuntu3, glibc 2.39-0ubuntu8.
+- Alpine 3.22: `docker.io/library/nginx:1.29.0-alpine` (`sha256:845b5424...`),
+  unmodified: curl 8.14.1-r1, OpenSSL 3.5.1-r0, musl 1.2.5-r10. Alpine keeps no
+  package snapshots, so an image that already ships old packages stands in.
+- AlmaLinux 9.5: `docker.io/library/almalinux:9.5` (`sha256:91387bd5...`),
+  unmodified: curl-minimal 7.76.1-31.el9, OpenSSL 3.2.2-6.el9_5.1, glibc
+  2.34-125.el9_5.8.alma.1.
+
+Source packages: Launchpad for Ubuntu, aports at the commit each installed apk
+records, the AlmaLinux 9.5 vault. musl publishes no advisory feed, so
+`bench/truth/musl-alpine322-1.2.5-r10.tsv` is written by hand from the CVE
+records, musl's `WHATSNEW` and the aports patches (2 positives).
+
+Tools: amivuln 1.10.0 (released musl binary, empty cache at the start), Grype
+0.122.1 (database v6.1.11, built 2026-12-27), Trivy 0.77.0 (database of
+2026-12-27), cve-bin-tool 3.4 (NVD and Red Hat data of 2026-12-27, 454,358 and
+29,096 records; GAD, OSV and EPSS disabled; one scan per image).
+
+### Reviewed truth
+
+True positives / false positives / false negatives. "n/d": cve-bin-tool did not
+detect the component at all, which is not a score of zero.
+
+| Target (positives) | amivuln | Grype | Trivy | cve-bin-tool |
+| --- | --- | --- | --- | --- |
+| Ubuntu curl (44) | 41/22/3 | 40/4/4 | 40/4/4 | 44/3/0 |
+| Ubuntu OpenSSL (48) | 48/29/0 | 48/2/0 | 47/2/1 | 42/2/6 |
+| Ubuntu glibc (42) | 41/1/1 | 40/0/2 | 40/0/2 | 15/0/27 |
+| Alpine curl (54) | 19/0/35 | 53/0/1 | 19/0/35 | 53/0/1 |
+| Alpine OpenSSL (72) | 57/0/15 | 71/0/1 | 57/0/15 | n/d |
+| Alpine musl (2) | 2/0/0 | 2/0/0 | 2/0/0 | n/d |
+| AlmaLinux curl (29) | 27/16/2 | 27/16/2 | 12/1/17 | 29/31/0 |
+| AlmaLinux OpenSSL (3) | 1/73/2 | 2/73/1 | 1/66/2 | 3/5/0 |
+| AlmaLinux glibc (35) | 31/2/4 | 32/2/3 | 24/1/11 | 11/7/24 |
+| Total, all nine (329) | 267/143/62 | 315/97/14 | 242/74/87 | - |
+| Total, the seven cve-bin-tool detects (255) | 208/143/47 | 242/97/13 | 183/74/72 | 197/48/58 |
+
+Raw truth (empty override file), totals: all nine (396 positives) amivuln
+288/143/108, Grype 354/97/42, Trivy 251/74/145; the seven (319) amivuln
+227/143/92, Grype 278/97/41, Trivy 190/74/129, cve-bin-tool 261/47/58.
+
+The review removes 67 positives. All are code the build does not contain
+(other TLS or SSH backend, other platform, disabled protocol), plus one glibc
+fix AlmaLinux ships without naming the CVE (CVE-2023-5156, the Rocky Linux
+decision). The reasons are in `bench/truth/overrides.tsv`; the AlmaLinux ones
+are copied from the Rocky Linux rows. They were written after a first raw run,
+so read both tables.
+
+**amivuln does worse than Grype here**, both in misses and in false positives.
+
+### amivuln false positives: a defect on Ubuntu
+
+49 CVEs that amivuln reports, and Grype does not, on the Ubuntu curl and
+OpenSSL targets (22 and 27) are all **not-affected** in Ubuntu's own status for
+24.04, and so are the 2 extras on glibc. For the 49, `UBUNTU-CVE-*` in OSV does
+not list 24.04, while a `USN-*` notice does name the CVE. A notice covers
+several releases and lists every CVE of all of them, with one fixed version per
+release; amivuln applies each of those CVEs to each release. The finding reads
+`affected` with a fixed version, for example CVE-2025-9231 "fixed in
+3.0.13-0ubuntu3.6" on 24.04, a release without the code. On the whole Ubuntu
+image 64 of the 69 CVEs amivuln reports and Grype does not are of this
+not-affected kind. This is a product defect, not fixed by this change. It also
+flatters one number: CVE-2026-12064 counts as a true positive for amivuln on
+Ubuntu curl only through such a notice (upstream's range includes 8.5.0,
+Ubuntu says the code is not there).
+
+The other false positives are shared with Grype and are of the two kinds of the
+run above: RHEL's OpenSSL rebase (73 on AlmaLinux OpenSSL, fixes "in" 3.5.x for
+code 3.2.2 does not have) and disagreements between a distribution and
+upstream (16 on AlmaLinux curl).
+
+### amivuln false negatives
+
+- **Alpine, 50 of 62: a data limit, but amivuln says "complete".** Alpine's
+  security database lists only fixes it has released. None of the 35 curl and
+  15 OpenSSL CVEs missed is in `secdb.alpinelinux.org/v3.22/main.json`, so
+  there is nothing for amivuln (or Trivy, same result) to read. Grype finds
+  them by matching NVD CPEs, with no distribution verdict. The amivuln result
+  still reads `complete: true`: a clean Alpine scan does not mean no open CVE.
+- **AlmaLinux, 2 real gaps.** CVE-2025-8058 (glibc) and CVE-2024-13176
+  (OpenSSL) have a fixed package for RHEL 9 in Red Hat's data (RHSA-2025:12748,
+  RHBA-2025:20537) and no advisory for that package in AlmaLinux's errata, so
+  amivuln, which reads the latter, reports neither and says complete. Grype
+  reports both from Red Hat's data. It is the class of gap ADR-0040 closed for
+  Rocky Linux.
+- **The other 6 on AlmaLinux and 4 on Ubuntu are not defects**: Red Hat or
+  Ubuntu say not affected (CVE-2022-32205, CVE-2024-9143, CVE-2026-19931,
+  CVE-2026-86410, CVE-2026-92390, CVE-2026-5358, the last on both), or Red Hat
+  has no record (CVE-2025-0167, CVE-2026-145112, CVE-2026-146837). Upstream's
+  range says otherwise, so they stay positives.
+
+### Whole images: agreement, not accuracy
+
+No truth exists for a whole image, so this only says where the tools agree.
+Unique CVE ids of OS packages; `+x/-y`: x CVEs the tool reports and amivuln
+does not, y the reverse. More is not better.
+
+| Image | amivuln | Grype | Trivy |
+| --- | --- | --- | --- |
+| Ubuntu 24.04 (the image above) | 398 | 329 (+0/-69) | 322 (+0/-76) |
+| Alpine 3.22 (the image above) | 187 | 274 (+88/-1) | 190 (+3/-0) |
+| AlmaLinux 9.5 | 740 | 746 (+8/-2) | 353 (+0/-387) |
+| `python:3.12.5-bookworm` (`sha256:5f05ce30...`) | 11472 | 1380 (+0/-10092) | 11466 (+0/-6) |
+
+- Debian: almost all of Grype's gap is `linux-libc-dev`, the kernel headers:
+  amivuln reports 10087 findings on that package, Trivy reports them too, Grype
+  none. Without it: amivuln 1385, Grype and Trivy 1380 (+0/-5 each).
+- Ubuntu: 64 of the 69 CVEs only amivuln has against Grype are the defect
+  above; Ubuntu's status for the other 5 is released (3), needs-triage (1) and
+  deferred (1).
+- Alpine: Grype's extras come with its NVD matching. Of Trivy's 3, two are
+  CVEs OSV's record dates to a later version than the installed one
+  (CVE-2026-22695, CVE-2026-89162) and one is a **real miss**: CVE-2026-46675
+  (libpng, fixed in 1.6.59-r0 in Alpine's database) has no record in OSV.
+- AlmaLinux: Grype's 8 extras come from Red Hat's data and are not in
+  AlmaLinux's errata; Trivy lacks what has no advisory.
+
+Every scan above read `complete: true`.
+
+### Time
+
+Median of five runs, `podman export` included for amivuln only: amivuln 0.3 to
+1.3 s, Grype 2.9 to 4.9 s, Trivy 0.1 to 0.4 s. cve-bin-tool: one scan per
+image, 42 to 295 s. Machine: Fedora 44, 24 cores.
+
+### Not measured
+
+- A whole host, Fedora, and whole images with cve-bin-tool. OSV-Scanner and
+  Vuls were not rerun.
+- Any package beyond the three per image, and any language ecosystem.
+- The truth trusts CVE names in patches and changelogs and upstream's version
+  ranges; the source was not audited CVE by CVE.
