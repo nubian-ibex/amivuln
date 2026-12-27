@@ -188,9 +188,9 @@ Found while testing and not fixed yet.
   advisory is downloaded once and an OSV query may wait 45 s (ADR-0028), and
   seconds afterwards. `pending` on an interim Ubuntu desktop is the worst
   case: its queries include every kernel source package (a dozen flavors of
-  `linux`), and they name about 5,500 advisories. A cold run took 12 to 14
+  `linux`), and they name about 5,500 advisories. A cold run took 11 to 14
   minutes there before advisories were taken as they arrive and cache writes
-  were grouped (ADR-0041), and about 5 to 7 minutes with both. What is left
+  were grouped (ADR-0041), and about 4 to 7 minutes with both. What is left
   is mostly the download: about 2 GB of records, which OSV sends without
   compression. More requests at a time did not fetch them faster.
 
