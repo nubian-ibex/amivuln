@@ -1,4 +1,4 @@
-# ADR-0038: The cache writes of an OSV load are committed in groups
+# ADR-0041: The cache writes of an OSV load are committed in groups
 
 - Status: Accepted (2026-12-27)
 - Date: 2026-12-27

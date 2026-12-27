@@ -190,7 +190,7 @@ Found while testing and not fixed yet.
   case: its queries include every kernel source package (a dozen flavors of
   `linux`), and they name about 5,500 advisories. A cold run took 12 to 14
   minutes there before advisories were taken as they arrive and cache writes
-  were grouped (ADR-0038), and about 5 to 7 minutes with both. What is left
+  were grouped (ADR-0041), and about 5 to 7 minutes with both. What is left
   is mostly the download: about 2 GB of records, which OSV sends without
   compression. More requests at a time did not fetch them faster.
 

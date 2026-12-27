@@ -31,7 +31,7 @@ const COMPRESS_MIN_BYTES: usize = 1024;
 /// them, so a raw body is never mistaken for one.
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
-/// Entries held by a batch before they are committed together (ADR-0038).
+/// Entries held by a batch before they are committed together (ADR-0041).
 const BATCH_ENTRIES: usize = 64;
 
 /// An entry of a batch, not committed yet. The body is as stored.

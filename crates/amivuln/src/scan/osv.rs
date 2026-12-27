@@ -704,7 +704,7 @@ pub(super) async fn load_osv(
     own_pass: bool,
 ) -> (Option<DistroData>, SourceReport) {
     // A cold run caches thousands of documents, and one commit each would
-    // cost more than some of the requests (ADR-0038).
+    // cost more than some of the requests (ADR-0041).
     f.cache.start_batch();
     let loaded = load_batched(f, cfg, packages, own_pass).await;
     // A cache write that fails only costs the next run a request.
