@@ -8,9 +8,9 @@
 //!
 //! - Debian and Ubuntu: `/var/lib/dpkg/status` (pure parser);
 //! - Alpine: `/lib/apk/db/installed` (pure parser);
-//! - Fedora, Rocky, `AlmaLinux`: an sqlite rpm database is read here
-//!   (ADR-0037); any other format through the host `rpm` (`--dbpath`), because
-//!   the Berkeley format has no pure reader;
+//! - Fedora, Rocky, `AlmaLinux`: an sqlite or Berkeley DB rpm database is read here
+//!   (ADR-0037, ADR-0038); any other format through the host `rpm`
+//!   (`--dbpath`);
 //! - Arch: the pacman database through the host `pacman` (`--dbpath`).
 //!
 //! The container's `/etc/os-release` decides the ecosystem, so the host
@@ -438,11 +438,20 @@ fn read_packages(
             } else {
                 root.join("root/var/lib/rpm")
             };
-            // The sqlite database is read in this process, so a host with no
-            // `rpm` (Flatcar) can scan the image (ADR-0037). Any other form,
-            // or a file that cannot be read, is left to the host's `rpm`.
-            if let Ok(text) = crate::rpmdb::list(&db.join("rpmdb.sqlite"))
+            // The sqlite and Berkeley DB databases are read in this process, so
+            // a host with no `rpm` (Flatcar) can scan the image (ADR-0037,
+            // ADR-0038). Any other form, or a file that cannot be read, is
+            // left to the host's `rpm`. A `Packages` file next to an sqlite
+            // database is a leftover of a conversion and is never read.
+            let sqlite = db.join("rpmdb.sqlite");
+            let listed = if sqlite.is_file() {
+                crate::rpmdb::list(&sqlite)
+            } else {
+                crate::rpmdb::list_bdb(&db.join("Packages"))
+            };
+            if let Ok(text) = listed
                 && let Ok(found) = crate::rpm::parse_installed(&text, eco)
+                && !found.is_empty()
             {
                 return Ok(found);
             }

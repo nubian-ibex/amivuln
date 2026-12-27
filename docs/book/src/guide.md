@@ -562,11 +562,12 @@ release, also on a Fedora host of another one. The packages are judged by the
 matching source (OSV
 for Debian, Ubuntu, Rocky, `AlmaLinux`, Red Hat Enterprise Linux (UBI included). The rpm database of a
 Fedora-family container is read by amivuln itself when it is sqlite (Fedora 36 and
-later, RHEL 9 and later and their rebuilds: ADR-0037), so a host without `rpm`
-(Flatcar, for example) can scan it. An older image keeps its database in a
-format only `rpm` reads, and such a container is left unresolved (exit 3) on a
-host without it: run amivuln from a host that has it, or scan the container
-from inside another container of the same family. A host that is not a supported
+later, RHEL 9 and later and their rebuilds: ADR-0037) or Berkeley DB (RHEL 8 and
+its rebuilds: ADR-0038), so a host without `rpm` (Flatcar, for example) can scan
+it. Another format (`ndb`, which openSUSE uses) is read only by `rpm`, and such
+a container is left unresolved (exit 3) on a host without it: run amivuln from a
+host that has it, or scan the container from inside another container of the
+same family. A host that is not a supported
 distribution (Flatcar) needs no `--distro` when the inputs are containers alone:
 each says what it is, and the first stands for the host in the report. Findings
 are labeled with the container id, for example `web:nginx`.
