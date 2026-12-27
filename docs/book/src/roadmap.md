@@ -185,11 +185,14 @@ Found while testing and not fixed yet.
   reads as incomplete only after the next release. `--offline` runs against a
   cache built by an older version can also read incomplete (ADR-0026).
 - The first run on a host with many open advisories is slow, because each
-  advisory is downloaded once and an OSV query may wait 45 s (ADR-0028): over
-  eight minutes on an interim Ubuntu desktop, and seconds afterwards. On that
-  desktop `pending` is the worst case: its queries include every kernel
-  source package (a dozen flavors of `linux`), whose answers can each take
-  tens of seconds, and a cold `pending` took about 9 minutes on 1.4.0. The time is the volume of kernel records OSV sends (about 520 KB each, no compression), not the program; the cache keeps them compressed since ADR-0034, so the disk cost is a ninth of what it was.
+  advisory is downloaded once and an OSV query may wait 45 s (ADR-0028), and
+  seconds afterwards. `pending` on an interim Ubuntu desktop is the worst
+  case: its queries include every kernel source package (a dozen flavors of
+  `linux`), and they name about 5,500 advisories. A cold run took 12 to 14
+  minutes there before advisories were taken as they arrive and cache writes
+  were grouped (ADR-0038), and about 5 to 7 minutes with both. What is left
+  is mostly the download: about 2 GB of records, which OSV sends without
+  compression. More requests at a time did not fetch them faster.
 
 ## After 1.0 (1.x), in rough order
 

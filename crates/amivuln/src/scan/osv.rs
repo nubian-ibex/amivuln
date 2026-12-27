@@ -703,6 +703,21 @@ pub(super) async fn load_osv(
     packages: &[(String, PackageRef)],
     own_pass: bool,
 ) -> (Option<DistroData>, SourceReport) {
+    // A cold run caches thousands of documents, and one commit each would
+    // cost more than some of the requests (ADR-0038).
+    f.cache.start_batch();
+    let loaded = load_batched(f, cfg, packages, own_pass).await;
+    // A cache write that fails only costs the next run a request.
+    let _ = f.cache.end_batch();
+    loaded
+}
+
+async fn load_batched(
+    f: &Fetcher<'_>,
+    cfg: &Config,
+    packages: &[(String, PackageRef)],
+    own_pass: bool,
+) -> (Option<DistroData>, SourceReport) {
     // A language-only pass reads `sources.osv`; a distro pass reads
     // `sources.distro`, which doubles as the OSV endpoint on OSV distros.
     let (required, url_override) = if own_pass {
@@ -1014,6 +1029,14 @@ mod tests {
     /// empty cache. Returns how many advisory entries each package got, and
     /// the status of the source.
     async fn load(server: &MockServer, names: &[&str]) -> (Vec<usize>, SourceStatus) {
+        load_with(server, names, &Cache::in_memory().unwrap()).await
+    }
+
+    async fn load_with(
+        server: &MockServer,
+        names: &[&str],
+        cache: &Cache,
+    ) -> (Vec<usize>, SourceStatus) {
         let packages: Vec<(String, PackageRef)> = names
             .iter()
             .map(|name| {
@@ -1035,10 +1058,9 @@ mod tests {
         let mut cfg = Config::default();
         cfg.sources.distro.url = Some(server.uri());
         let http = short_limits();
-        let cache = Cache::in_memory().unwrap();
         let f = Fetcher {
             http: &http,
-            cache: &cache,
+            cache,
             now: 500,
             policy: CachePolicy {
                 ttl: 100,
@@ -1107,6 +1129,19 @@ mod tests {
         assert_eq!(early, ids.len());
         let order: Vec<&str> = entries.iter().map(|e| e.advisory.as_str()).collect();
         assert_eq!(order, ids);
+    }
+
+    /// The writes of a load are on disk once it returns.
+    #[tokio::test]
+    async fn a_load_leaves_its_answers_in_the_cache_file() {
+        let server = partly_silent("no-such-name", false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let path_of_cache = dir.path().join("cache.sqlite");
+        let cache = Cache::open(&path_of_cache).unwrap();
+        let (found, status) = load_with(&server, &["openssl", "curl"], &cache).await;
+        assert_eq!((found, status), (vec![1, 1], SourceStatus::Ok));
+        let other = Cache::open(&path_of_cache).unwrap();
+        assert_eq!(other.info().unwrap().entries, 4);
     }
 
     /// Requests the server got, queries first.

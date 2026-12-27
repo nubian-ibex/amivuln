@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -29,6 +30,19 @@ const COMPRESS_MIN_BYTES: usize = 1024;
 /// compressed body: [`compress`] compresses any body that would start with
 /// them, so a raw body is never mistaken for one.
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+/// Entries held by a batch before they are committed together (ADR-0038).
+const BATCH_ENTRIES: usize = 64;
+
+/// An entry of a batch, not committed yet. The body is as stored.
+#[derive(Debug)]
+struct Pending {
+    key: String,
+    stored: Vec<u8>,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    now: i64,
+}
 
 fn compress(body: &[u8]) -> Vec<u8> {
     if body.len() < COMPRESS_MIN_BYTES && !body.starts_with(&ZSTD_MAGIC) {
@@ -112,6 +126,19 @@ pub enum Lookup {
     Expired(Entry),
 }
 
+/// How old `entry` is for `policy`.
+fn classify(entry: Entry, now: i64, policy: Policy) -> Lookup {
+    // A clock that went backwards counts as age zero, not negative.
+    let age = now.saturating_sub(entry.fetched_at).max(0);
+    if age < policy.ttl {
+        Lookup::Fresh(entry)
+    } else if age <= policy.stale_max_age {
+        Lookup::Stale(entry)
+    } else {
+        Lookup::Expired(entry)
+    }
+}
+
 /// Counts for `amivuln cache info`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Info {
@@ -125,6 +152,8 @@ pub struct Info {
 #[derive(Debug)]
 pub struct Cache {
     conn: Connection,
+    /// The entries of the open batch; `None` outside one.
+    pending: RefCell<Option<Vec<Pending>>>,
 }
 
 impl Cache {
@@ -183,7 +212,10 @@ impl Cache {
         } else if version < SCHEMA_VERSION && writable {
             conn.execute_batch("PRAGMA user_version = 2;")?;
         }
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            pending: RefCell::new(None),
+        })
     }
 
     /// Classifies the cached entry for `key` at time `now`.
@@ -192,6 +224,24 @@ impl Cache {
     ///
     /// Fails on SQLite errors.
     pub fn get(&self, key: &str, now: i64, policy: Policy) -> Result<Lookup, CacheError> {
+        let pending = self.pending.borrow().as_ref().and_then(|batch| {
+            let p = batch.iter().rev().find(|p| p.key == key)?;
+            Some((
+                p.stored.clone(),
+                p.etag.clone(),
+                p.last_modified.clone(),
+                p.now,
+            ))
+        });
+        if let Some((stored, etag, last_modified, fetched_at)) = pending {
+            let entry = Entry {
+                body: decompress(stored)?,
+                etag,
+                last_modified,
+                fetched_at,
+            };
+            return Ok(classify(entry, now, policy));
+        }
         let entry = self
             .conn
             .query_row(
@@ -207,21 +257,11 @@ impl Cache {
                 },
             )
             .optional()?;
-        Ok(match entry {
-            None => Lookup::Miss,
-            Some(mut e) => {
-                e.body = decompress(std::mem::take(&mut e.body))?;
-                // A clock that went backwards counts as age zero, not negative.
-                let age = now.saturating_sub(e.fetched_at).max(0);
-                if age < policy.ttl {
-                    Lookup::Fresh(e)
-                } else if age <= policy.stale_max_age {
-                    Lookup::Stale(e)
-                } else {
-                    Lookup::Expired(e)
-                }
-            }
-        })
+        let Some(mut entry) = entry else {
+            return Ok(Lookup::Miss);
+        };
+        entry.body = decompress(std::mem::take(&mut entry.body))?;
+        Ok(classify(entry, now, policy))
     }
 
     /// Stores a response, replacing any previous entry for `key`.
@@ -240,15 +280,76 @@ impl Cache {
         if body.len() > MAX_BODY_BYTES {
             return Err(CacheError::BodyTooLarge(body.len()));
         }
-        let stored = compress(body);
-        self.conn.execute(
-            "INSERT INTO http_cache (key, body, etag, last_modified, fetched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(key) DO UPDATE SET body = excluded.body, etag = excluded.etag,
-                 last_modified = excluded.last_modified, fetched_at = excluded.fetched_at",
-            params![key, stored, etag, last_modified, now],
-        )?;
+        let entry = Pending {
+            key: key.to_owned(),
+            stored: compress(body),
+            etag: etag.map(str::to_owned),
+            last_modified: last_modified.map(str::to_owned),
+            now,
+        };
+        let full = match self.pending.borrow_mut().as_mut() {
+            Some(batch) => {
+                batch.push(entry);
+                batch.len() >= BATCH_ENTRIES
+            }
+            None => return Ok(self.write(&entry)?),
+        };
+        if full {
+            self.flush()?;
+        }
         Ok(())
+    }
+
+    fn write(&self, entry: &Pending) -> rusqlite::Result<()> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO http_cache (key, body, etag, last_modified, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(key) DO UPDATE SET body = excluded.body, etag = excluded.etag,
+                     last_modified = excluded.last_modified, fetched_at = excluded.fetched_at",
+            )?
+            .execute(params![
+                entry.key,
+                entry.stored,
+                entry.etag,
+                entry.last_modified,
+                entry.now
+            ])?;
+        Ok(())
+    }
+
+    /// Commits what the open batch holds, in one transaction.
+    fn flush(&self) -> Result<(), CacheError> {
+        let batch = match self.pending.borrow_mut().as_mut() {
+            Some(batch) if !batch.is_empty() => std::mem::take(batch),
+            _ => return Ok(()),
+        };
+        let transaction = self.conn.unchecked_transaction()?;
+        for entry in &batch {
+            self.write(entry)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Holds the following [`Cache::put`] calls and commits them in groups,
+    /// until [`Cache::end_batch`]: one disk synchronisation per group instead
+    /// of one per entry. [`Cache::get`] sees them at once. The database is
+    /// only locked while a group is committed. A process that dies loses the
+    /// group it held, which is fetched again.
+    pub fn start_batch(&self) {
+        self.pending.borrow_mut().get_or_insert_default();
+    }
+
+    /// Commits what is left of the batch and writes one entry at a time again.
+    ///
+    /// # Errors
+    ///
+    /// Fails on SQLite errors; the entries of the group are then not kept.
+    pub fn end_batch(&self) -> Result<(), CacheError> {
+        let flushed = self.flush();
+        *self.pending.borrow_mut() = None;
+        flushed
     }
 
     /// Marks an entry as confirmed current (after a `304 Not Modified`).
@@ -258,6 +359,7 @@ impl Cache {
     ///
     /// Fails on SQLite errors.
     pub fn touch(&self, key: &str, now: i64) -> Result<bool, CacheError> {
+        self.flush()?;
         let n = self.conn.execute(
             "UPDATE http_cache SET fetched_at = ?2 WHERE key = ?1",
             params![key, now],
@@ -274,6 +376,7 @@ impl Cache {
     ///
     /// Fails on SQLite errors.
     pub fn prune(&self, now: i64, max_age: i64) -> Result<usize, CacheError> {
+        self.flush()?;
         Ok(self.conn.execute(
             "DELETE FROM http_cache WHERE fetched_at < ?1",
             [now.saturating_sub(max_age)],
@@ -287,6 +390,7 @@ impl Cache {
     ///
     /// Fails on SQLite errors.
     pub fn forget(&self, unwanted: impl Fn(&str) -> bool) -> Result<usize, CacheError> {
+        self.flush()?;
         let keys = self
             .conn
             .prepare("SELECT key FROM http_cache")?
@@ -309,6 +413,7 @@ impl Cache {
     ///
     /// Fails on SQLite errors.
     pub fn clear(&self) -> Result<(), CacheError> {
+        self.flush()?;
         self.conn.execute_batch("DELETE FROM http_cache; VACUUM")?;
         Ok(())
     }
@@ -319,6 +424,7 @@ impl Cache {
     ///
     /// Fails on SQLite errors.
     pub fn info(&self) -> Result<Info, CacheError> {
+        self.flush()?;
         let (entries, bytes): (i64, i64) = self.conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(LENGTH(body)), 0) FROM http_cache",
             [],
@@ -415,6 +521,55 @@ mod tests {
         ));
         let expired = c.get("k", 2001, POLICY).unwrap();
         assert!(matches!(&expired, Lookup::Expired(e) if e.etag.as_deref() == Some("\"e1\"")));
+    }
+
+    #[test]
+    fn batched_writes_are_read_back_and_committed_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.sqlite");
+        let writer = Cache::open(&path).unwrap();
+        let other = Cache::open(&path).unwrap();
+        writer.start_batch();
+        writer.put("k", b"one", None, None, 0).unwrap();
+        writer.put("k", b"two", None, None, 0).unwrap();
+        assert!(matches!(
+            writer.get("k", 0, POLICY).unwrap(),
+            Lookup::Fresh(e) if e.body == b"two"
+        ));
+        assert_eq!(other.get("k", 0, POLICY).unwrap(), Lookup::Miss);
+        writer.end_batch().unwrap();
+        assert!(matches!(
+            other.get("k", 0, POLICY).unwrap(),
+            Lookup::Fresh(e) if e.body == b"two"
+        ));
+        writer.put("after", b"b", None, None, 0).unwrap();
+        assert!(matches!(
+            other.get("after", 0, POLICY).unwrap(),
+            Lookup::Fresh(_)
+        ));
+    }
+
+    #[test]
+    fn a_full_batch_is_committed_without_waiting_for_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.sqlite");
+        let writer = Cache::open(&path).unwrap();
+        writer.start_batch();
+        for i in 0..BATCH_ENTRIES {
+            writer.put(&i.to_string(), b"b", None, None, 0).unwrap();
+        }
+        let other = Cache::open(&path).unwrap();
+        assert_eq!(other.info().unwrap().entries, BATCH_ENTRIES as u64);
+    }
+
+    #[test]
+    fn clearing_during_a_batch_leaves_nothing_behind() {
+        let c = cache();
+        c.start_batch();
+        c.put("k", b"b", None, None, 0).unwrap();
+        c.clear().unwrap();
+        c.end_batch().unwrap();
+        assert_eq!(c.info().unwrap().entries, 0);
     }
 
     #[test]
