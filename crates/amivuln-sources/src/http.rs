@@ -598,6 +598,8 @@ impl HttpClient {
             false,
             |client, checked| {
                 let mut req = client.get(checked.as_str());
+                // Alpine's tracker answers 406 to a request that does not ask for JSON.
+                req = req.header(reqwest::header::ACCEPT, "application/json, */*;q=0.1");
                 if let Some(etag) = &validators.etag {
                     req = req.header(IF_NONE_MATCH, etag);
                 }

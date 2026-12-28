@@ -361,11 +361,17 @@ fn apply_ubuntu_record(pkg: &PackageRef, data: &mut OsvData, cve: &str, record: 
     }
 }
 
-/// Rates the Fedora findings that have no severity, which is what a fix read
-/// from a changelog has, by the CVE's record in OSV. Nothing is asked when all
+/// Distributions whose findings can come from data that states no severity: a
+/// Fedora changelog, and Alpine's list of what it has not fixed.
+fn rated_apart(eco: Ecosystem) -> bool {
+    matches!(eco, Ecosystem::Fedora(_) | Ecosystem::Alpine(_))
+}
+
+/// Rates the Fedora and Alpine findings that have no severity, by the CVE's
+/// record in OSV. Nothing is asked when all
 /// are rated or OSV is disabled. A record that cannot be read leaves its
 /// finding unrated and the source failed, without making the run incomplete.
-pub(super) async fn rate_fedora_findings(
+pub(super) async fn rate_findings(
     f: &Fetcher<'_>,
     cfg: &Config,
     reports: &mut [TargetReport],
@@ -376,7 +382,7 @@ pub(super) async fn rate_fedora_findings(
     }
     let unrated: std::collections::BTreeSet<String> = reports
         .iter()
-        .filter(|t| matches!(t.package.ecosystem, Ecosystem::Fedora(_)))
+        .filter(|t| rated_apart(t.package.ecosystem))
         .flat_map(|t| &t.findings)
         .filter(|x| x.severity == Severity::Unknown && x.id.starts_with("CVE-"))
         .map(|x| x.id.clone())
@@ -413,7 +419,7 @@ pub(super) async fn rate_fedora_findings(
     }
     for t in reports
         .iter_mut()
-        .filter(|t| matches!(t.package.ecosystem, Ecosystem::Fedora(_)))
+        .filter(|t| rated_apart(t.package.ecosystem))
     {
         for x in &mut t.findings {
             if x.severity == Severity::Unknown

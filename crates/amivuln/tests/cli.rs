@@ -132,7 +132,8 @@ impl Sandbox {
              [sources.distro]\nurl = \"{server_uri}{distro_url}\"\n\
              [sources.kev]\nurl = \"{server_uri}/kev.json\"\n\
              [sources.epss]\nurl = \"{server_uri}/epss\"\n\
-             [sources.osv]\nurl = \"{server_uri}/osv\"\n"
+             [sources.osv]\nurl = \"{server_uri}/osv\"\n\
+             [sources.alpine_unfixed]\nurl = \"{server_uri}/alpine\"\nrequired = true\n"
         );
         std::fs::write(dir.path().join("config.toml"), cfg).unwrap();
         Self { dir }
@@ -5441,26 +5442,129 @@ async fn without_rockys_advisories_the_result_is_not_complete() {
     assert_eq!(errata_status(&v), "skipped", "{v}");
 }
 
-/// Alpine lists released fixes only, and the result says so instead of reading
-/// as a clean bill (ADR-0043). Nothing fails: there is nothing to ask.
+/// Alpine's `secdb` and tracker page for curl, and OSV's answers. Without
+/// `tracker_up` the tracker refuses.
+async fn mount_alpine(server: &MockServer, tracker_up: bool) {
+    let secdb = r#"{"packages":[{"pkg":{"name":"curl","secfixes":{
+        "0":["CVE-2026-1001"],"8.0.0-r0":["CVE-2026-1002"],"9.0.0-r0":["CVE-2026-1003"]}}}]}"#;
+    let tracker = r#"{"cpeMatch":[
+        {"vuln":"x/CVE-2026-1001","minimumVersion":"1","minimumVersionOp":">=","maximumVersion":"9","maximumVersionOp":"<"},
+        {"vuln":"x/CVE-2026-1002","minimumVersion":"1","minimumVersionOp":">=","maximumVersion":"9","maximumVersionOp":"<"},
+        {"vuln":"x/CVE-2026-1004","minimumVersion":"1","minimumVersionOp":">=","maximumVersion":"9","maximumVersionOp":"<"}]}"#;
+    mount_enrichment(server).await;
+    for repo in ["main", "community"] {
+        let body = if repo == "main" {
+            secdb
+        } else {
+            r#"{"packages":[]}"#
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("/alpine/v3.22/{repo}.json")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/alpine/srcpkg/curl"))
+        .respond_with(if tracker_up {
+            ResponseTemplate::new(200).set_body_string(tracker)
+        } else {
+            ResponseTemplate::new(403)
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/osv/v1/query"))
+        .and(body_string_contains("github.com/curl/curl.git"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(r#"{"vulns":[{"id":"CVE-2026-1005"}]}"#),
+        )
+        .mount(server)
+        .await;
+    // The probe that tells whether OSV has the release at all.
+    Mock::given(method("POST"))
+        .and(path("/updates/v1/querybatch"))
+        .and(body_string_contains("0.0.1-r0"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"{"results":[{"vulns":[{"id":"ALPINE-CVE-2000-0001"}]}]}"#),
+        )
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/updates/v1/querybatch"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"results":[{}]}"#))
+        .mount(server)
+        .await;
+}
+
+/// Alpine lists released fixes only: what is still open comes from its
+/// tracker and from upstream records, and Alpine's own word wins (ADR-0045).
 #[tokio::test(flavor = "multi_thread")]
-async fn an_alpine_result_says_it_is_a_lower_bound() {
-    let (_server, home) = ubuntu_osv().await;
-    for (distro, said) in [("alpine:3.22", true), ("ubuntu:98.10", false)] {
-        let (_code, v) = ask_ubuntu(&home, distro, "openssl@0.0.1-r0").await;
+async fn alpine_reports_what_it_has_not_fixed() {
+    for tracker_up in [true, false] {
+        let server = MockServer::start().await;
+        mount_alpine(&server, tracker_up).await;
+        let sb = Sandbox::new(&server.uri(), "/updates");
+        let out = run(
+            sb.cmd(),
+            vec!["curl@8.14.1-r1", "--distro", "alpine:3.22", "-f", "json"],
+        )
+        .await;
+        let v = json(&out);
+        let found: Vec<(&str, Option<&str>)> = v["targets"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| {
+                (
+                    x["id"].as_str().unwrap(),
+                    x["distro_status"]["fixed_in"].as_str(),
+                )
+            })
+            .collect();
+        // 1001 never applied and 1002 is fixed below the installed build.
+        let mut expected = vec![("CVE-2026-1003", Some("9.0.0-r0")), ("CVE-2026-1005", None)];
+        if tracker_up {
+            expected.insert(1, ("CVE-2026-1004", None));
+        }
+        assert_eq!(found, expected, "{v}");
         let note = v["sources"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|s| s["id"] == "alpine-unfixed");
-        assert_eq!(note.is_some(), said, "{v}");
-        if let Some(note) = note {
-            assert_eq!(note["status"], "skipped", "{v}");
-            assert_eq!(note["required"], false, "{v}");
-            assert!(
-                note["detail"].as_str().unwrap().contains("lower bound"),
-                "{v}"
-            );
+            .find(|s| s["id"] == "alpine-unfixed")
+            .unwrap();
+        assert_eq!(
+            note["status"],
+            if tracker_up { "ok" } else { "failed" },
+            "{v}"
+        );
+        assert_eq!(v["complete"], tracker_up, "{v}");
+        if tracker_up {
+            // busybox has no page: the answer is kept for an offline run.
+            Mock::given(method("GET"))
+                .and(path("/alpine/srcpkg/busybox"))
+                .respond_with(ResponseTemplate::new(404))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/osv/v1/query"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+                .mount(&server)
+                .await;
+            let args = vec![
+                "curl@8.14.1-r1",
+                "busybox@1.37.0-r0",
+                "--distro",
+                "alpine:3.22",
+                "-f",
+                "json",
+            ];
+            run(sb.cmd(), args.clone()).await;
+            let offline = run(sb.cmd(), [args, vec!["--offline"]].concat()).await;
+            let v = json(&offline);
+            assert_eq!(v["complete"], true, "{v}");
         }
     }
 }

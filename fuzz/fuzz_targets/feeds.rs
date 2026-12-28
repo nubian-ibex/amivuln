@@ -16,5 +16,8 @@ fuzz_target!(|data: &[u8]| {
     let _ = amivuln_sources::fedora::Updateinfo::parse(data);
     let wanted = std::collections::BTreeSet::from(["curl"]);
     let _ = amivuln_sources::fedora::Updateinfo::default().add_changelog(data, &wanted);
+    let _ = amivuln_sources::alpine::Secdb::default().add(data);
+    let _ = amivuln_sources::alpine::tracker_cves(data, "1.2.3");
+    let _ = amivuln_sources::osv::parse_query_cves(data);
     let _ = amivuln_sources::nvd::parse_response(data, "nginx");
 });

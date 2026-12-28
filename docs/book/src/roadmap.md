@@ -164,8 +164,8 @@ Found while testing and not fixed yet.
 - On Fedora, a CVE fixed by an earlier update that no changelog entry names is
   not reported (ADR-0044). The output says the result is a lower bound.
 - `pkg:golang` and `pkg:cargo` purls are refused as targets.
-- On Alpine, a CVE with no released fix is not reported, because Alpine's
-  database does not list it. The output says so (`alpine-unfixed`, ADR-0043).
+- On Alpine, an open CVE is found only when Alpine's tracker names it for the
+  version or OSV follows the package's upstream repository (ADR-0045).
 - On Rocky Linux 10, a fix that neither OSV's copy of the advisories nor
   Rocky's own updateinfo names is invisible: Red Hat publishes no OVAL file for
   the release to check them against (8 and 9 are checked, ADR-0040).
