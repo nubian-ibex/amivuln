@@ -587,6 +587,36 @@ pub struct OsvEntry {
     pub informational: bool,
 }
 
+/// The CVEs of one page of a `/v1/query` answer, and the token of the next
+/// page when there is one. Withdrawn records are left out.
+///
+/// # Errors
+///
+/// Fails on oversized or malformed input.
+pub fn parse_query_cves(bytes: &[u8]) -> Result<(Vec<String>, Option<String>), OsvError> {
+    #[derive(Deserialize)]
+    struct Page {
+        #[serde(default)]
+        vulns: Vec<RawVuln>,
+        next_page_token: Option<String>,
+    }
+    if bytes.len() > MAX_ADVISORY_BYTES * 8 {
+        return Err(OsvError::TooLarge(bytes.len()));
+    }
+    let page: Page = serde_json::from_slice(bytes)?;
+    let mut cves: Vec<String> = page
+        .vulns
+        .iter()
+        .filter(|v| v.withdrawn.is_none())
+        .flat_map(|v| core::iter::once(&v.id).chain(&v.aliases).chain(&v.upstream))
+        .filter(|id| crate::is_cve_id(id))
+        .cloned()
+        .collect();
+    cves.sort();
+    cves.dedup();
+    Ok((cves, page.next_page_token))
+}
+
 /// Whether an id read from a response or a repository may go into a URL.
 #[must_use]
 pub fn is_record_id(id: &str) -> bool {
@@ -865,6 +895,16 @@ impl OsvData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_query_page_gives_its_cves_and_the_next_token() {
+        let page = br#"{"vulns":[{"id":"CURL-CVE-2026-1111","aliases":["CVE-2026-1111"]},{"id":"CVE-2026-2222"},{"id":"CVE-2026-3333","withdrawn":"2026-01-01T00:00:00Z"}],"next_page_token":"t"}"#;
+        let (cves, next) = parse_query_cves(page).unwrap();
+        assert_eq!(cves, ["CVE-2026-1111", "CVE-2026-2222"]);
+        assert_eq!(next.as_deref(), Some("t"));
+        assert_eq!(parse_query_cves(b"{}").unwrap(), (Vec::new(), None));
+        assert!(parse_query_cves(b"<html>").is_err());
+    }
 
     #[test]
     fn a_cve_record_is_rated_by_its_vector() {

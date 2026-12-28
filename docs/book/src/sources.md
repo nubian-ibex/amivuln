@@ -3,6 +3,7 @@
 - **Arch Security Tracker**: CVE status and fixed version on Arch (`https://security.archlinux.org/issues/all.json`)
 - **Fedora changelogs**: the CVEs earlier updates fixed, from `other.xml` of the same repository
 - **Fedora `updateinfo`**: security updates and the CVEs they fix on Fedora (`https://dl.fedoraproject.org/pub/fedora/linux/updates/<release>/Everything/<arch>/repodata/`)
+- **Alpine security tracker and `secdb`**: what Alpine has fixed, what does not apply and what is open (`https://security.alpinelinux.org`, `https://secdb.alpinelinux.org`)
 - **OSV**: Debian, Ubuntu, Alpine, openSUSE, Red Hat Enterprise Linux, Rocky Linux, `AlmaLinux`, Go modules and `crates.io` (`https://api.osv.dev/v1/querybatch`, one advisory document per id, and on Ubuntu one per CVE that no advisory rates). Advisories that also exist in the distro trackers carry the same meaning; for Go and crates exact versions are what decide.
 - **CISA KEV**: actively exploited CVEs (`https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json`)
 - **FIRST EPSS**: probability of exploitation (`https://api.first.org/data/v1/epss`)
@@ -169,7 +170,7 @@ How a target is identified, and what the data can and cannot show:
   the result incomplete (exit 2) and is named in the detail of the `glsa`
   source. The headers, firmware, initramfs and build tools and the `virtual/`
   packages are not kernels.
-- **Alpine 3.x.** The host is read from `/lib/apk/db/installed`; the same other inputs as Debian and Ubuntu. Edge and alpha images have no advisory data and are refused. Data: OSV, keyed by the origin package; only CVEs that shipped a fix are visible. The security database lists released fixes only, so a result is a lower bound and says so (source `alpine-unfixed`, ADR-0043).
+- **Alpine 3.x.** The host is read from `/lib/apk/db/installed`; the same other inputs as Debian and Ubuntu. Edge and alpha images have no advisory data and are refused. Data: OSV, keyed by the origin package, for the CVEs that have a fix. The ones Alpine has not fixed (source `alpine-unfixed`, ADR-0045) come from its security tracker, asked by source package name, and from OSV's records of the upstream repository for the packages amivuln knows one of. Alpine's `secdb` has the last word: what it lists as fixed at or below the installed version, or as not affecting the package, is not reported. An open CVE is affected with no fixed version, and `vendor_state` says it comes from upstream data: Alpine has not judged it, so a backport not listed in `secdb` shows as affected.
 - **Red Hat CVE data (optional, off by default).** The `mitigation` text Red
   Hat publishes per CVE, used by `--mitigations`. See the guide for what it
   sends and what it does not claim.

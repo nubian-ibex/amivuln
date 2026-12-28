@@ -38,6 +38,7 @@ use crate::pipeline::{
     upstream_assess,
 };
 
+mod alpine;
 mod apollo;
 mod inputs;
 mod osv;
@@ -432,24 +433,6 @@ fn mark_alma_10(resolved: &[(String, PackageRef)], sources: &mut [SourceReport])
     }
 }
 
-/// Alpine's security database lists only the fixes it has released, so a CVE
-/// with no fix yet is not seen (ADR-0043): said, so that a clean result is not
-/// read as more than it is. Nothing could be asked, so it fails nothing.
-fn alpine_lower_bound(reports: &[TargetReport]) -> Option<SourceReport> {
-    let alpine = reports
-        .iter()
-        .any(|t| matches!(t.package.ecosystem, Ecosystem::Alpine(_)));
-    alpine.then(|| {
-        let why = "Alpine's security database lists released fixes only, so a CVE with no fix yet is not seen: the result is a lower bound";
-        report_of(
-            SourceId::AlpineUnfixed,
-            false,
-            SourceStatus::Skipped(why.to_owned()),
-            Duration::ZERO,
-        )
-    })
-}
-
 /// Fedora's repository names the CVEs of each package's last update and last
 /// changelog entries only (ADR-0044): said, like Alpine's gap.
 fn fedora_lower_bound(reports: &[TargetReport]) -> Option<SourceReport> {
@@ -533,7 +516,7 @@ async fn add_ratings(
     reports: &mut [TargetReport],
     sources: &mut Vec<SourceReport>,
 ) {
-    let Some(rating) = osv::rate_fedora_findings(fetcher, cfg, reports).await else {
+    let Some(rating) = osv::rate_findings(fetcher, cfg, reports).await else {
         return;
     };
     match sources.iter_mut().find(|s| s.source == rating.source) {
@@ -652,7 +635,7 @@ async fn gather(
 
     sources.extend(rebuild::add_fixes(fetcher, cfg, &mut reports, &unfixed, vex).await);
     sources.extend(add_unfixed(unfixed, &mut reports, vex));
-    sources.extend(alpine_lower_bound(&reports));
+    sources.extend(alpine::add_open(fetcher, cfg, &mut reports, vex).await);
     sources.extend(fedora_lower_bound(&reports));
     add_ratings(fetcher, cfg, &mut reports, &mut sources).await;
 

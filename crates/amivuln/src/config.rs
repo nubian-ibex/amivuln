@@ -167,6 +167,10 @@ pub struct Sources {
     /// it sends the id of every CVE found to access.redhat.com. `--mitigations`
     /// turns it on for one run.
     pub mitigations: OptInSource,
+    /// What Alpine has not fixed (ADR-0045): its security tracker, asked by
+    /// source package name, its `secdb`, and OSV by upstream version. A
+    /// `url` serves both Alpine paths.
+    pub alpine_unfixed: SourceCfg,
     /// Red Hat's OVAL file with the CVEs it has not fixed (RHEL 8 and 9 and
     /// their rebuilds),
     /// 11 MB read once per cache refresh. Nothing about the host is sent.
@@ -313,6 +317,15 @@ impl Default for Config {
                     api_key_file: None,
                 },
                 mitigations: OptInSource::default(),
+                // Required: without it an Alpine result misses the CVEs with
+                // no fix.
+                alpine_unfixed: SourceCfg {
+                    enabled: true,
+                    required: true,
+                    url: None,
+                    fallback: Vec::new(),
+                    api_key_file: None,
+                },
                 // Optional: OSV already gives the CVEs that have a fix.
                 rhel_unpatched: SourceCfg {
                     enabled: true,
@@ -509,6 +522,7 @@ impl Config {
             &mut s.osv,
             &mut s.nvd,
             &mut s.rhel_unpatched,
+            &mut s.alpine_unfixed,
             &mut s.rocky_modules,
             &mut s.alma_modules,
             &mut s.rocky_errata,
@@ -749,6 +763,13 @@ enabled = true
 required = false
 # api_key_file = \"/etc/amivuln/nvd-api-key\"
 
+# CVEs Alpine has not fixed: its security tracker (asked for each source
+# package name), its secdb, and OSV by upstream repository and version.
+[sources.alpine_unfixed]
+enabled = true
+required = true
+# url = \"https://security.alpinelinux.org\"
+
 # CVEs Red Hat has not fixed (RHEL, Rocky Linux and AlmaLinux 8 and 9; OSV
 # lists fixed ones; Red Hat publishes no such file for 10). One
 # 11 MB download, read again only when the cache expires. Nothing about the
@@ -835,6 +856,7 @@ fn check_sources(cfg: &Config) -> Result<(), ConfigError> {
         (&"epss", &cfg.sources.epss),
         (&"osv", &cfg.sources.osv),
         (&"rhel_unpatched", &cfg.sources.rhel_unpatched),
+        (&"alpine_unfixed", &cfg.sources.alpine_unfixed),
         (&"rocky_modules", &cfg.sources.rocky_modules),
         (&"alma_modules", &cfg.sources.alma_modules),
         (&"rocky_errata", &cfg.sources.rocky_errata),

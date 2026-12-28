@@ -53,6 +53,11 @@ fallback = []
 enabled = false
 required = false
 
+[sources.alpine_unfixed]
+enabled = true
+required = true
+fallback = []
+
 [sources.rhel_unpatched]
 enabled = true
 required = false
