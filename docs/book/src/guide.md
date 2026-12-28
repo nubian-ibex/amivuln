@@ -517,6 +517,13 @@ Signing is deliberately not built in: generate the project key with the
 (`minisign -S -s key.sec -m manifest.json -x db.tar.zst.minisig`), so the
 secret key never runs through this binary.
 
+## Image-based hosts
+
+On MicroOS, and on Fedora started by `ostree` (CoreOS, Silverblue and the other
+atomic editions), a package cannot be updated on its own, so the text output
+shows `transactional-update dup` or `rpm-ostree upgrade` instead. It does so
+only when the host itself is read, never for a container, an SBOM or a list.
+
 ## Files no package owns
 
 A path target that the package manager does not know (a binary copied into a

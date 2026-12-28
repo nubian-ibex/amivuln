@@ -255,6 +255,7 @@ mod tests {
             color: false,
             hide_clean: false,
             explain: true,
+            atomic_update: None,
         };
         for format in [
             Format::Summary,

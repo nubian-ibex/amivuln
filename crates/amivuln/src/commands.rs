@@ -151,6 +151,7 @@ pub(crate) fn cve(
             color: s.color,
             hide_clean: false,
             explain: cli.global.annotations.explain,
+            atomic_update: crate::app::atomic_update(&cli.global, env),
         },
         out,
     ) {
@@ -226,6 +227,7 @@ pub(crate) fn pending(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn W
             color: s.color,
             hide_clean: false,
             explain: cli.global.annotations.explain,
+            atomic_update: crate::app::atomic_update(&cli.global, env),
         },
         out,
     ) {
@@ -332,6 +334,7 @@ pub(crate) fn restart(cli: &Cli, env: &Env, out: &mut dyn Write, err: &mut dyn W
             color: s.color,
             hide_clean: false,
             explain: cli.global.annotations.explain,
+            atomic_update: crate::app::atomic_update(&cli.global, env),
         },
         out,
     ) {
