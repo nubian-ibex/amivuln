@@ -42,6 +42,7 @@ mod alpine;
 mod apollo;
 mod inputs;
 mod osv;
+mod rebase;
 mod rebuild;
 mod resolve;
 mod sources;
@@ -508,14 +509,17 @@ fn add_unfixed(
     combined
 }
 
-/// Rates what the distribution's data leaves unrated, joining the report of
-/// the source that was asked with an earlier one of it.
-async fn add_ratings(
+/// Sets apart what a rebase brought in, then rates what the distribution's
+/// data leaves unrated, joining the report of the source that was asked with
+/// an earlier one of it.
+async fn refine(
     fetcher: &Fetcher<'_>,
     cfg: &Config,
     reports: &mut [TargetReport],
     sources: &mut Vec<SourceReport>,
+    vex: &[VexStatement],
 ) {
+    sources.extend(rebase::set_apart(fetcher, cfg, reports, vex).await);
     let Some(rating) = osv::rate_findings(fetcher, cfg, reports).await else {
         return;
     };
@@ -637,7 +641,7 @@ async fn gather(
     sources.extend(add_unfixed(unfixed, &mut reports, vex));
     sources.extend(alpine::add_open(fetcher, cfg, &mut reports, vex).await);
     sources.extend(fedora_lower_bound(&reports));
-    add_ratings(fetcher, cfg, &mut reports, &mut sources).await;
+    refine(fetcher, cfg, &mut reports, &mut sources, vex).await;
 
     // KEV and EPSS know CVE ids only; a language advisory without a CVE alias
     // keeps its own id and is not looked up there.

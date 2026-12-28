@@ -5639,3 +5639,96 @@ async fn fedora_fixes_of_replaced_updates_come_from_the_changelog() {
         assert_eq!(rated, served, "{v}");
     }
 }
+
+/// A rebased package's errata list CVEs of code the old version never had:
+/// those the CVE's record leaves out are unverified, the rest stay affected
+/// (ADR-0046).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebase_does_not_bring_flaws_the_old_version_never_had() {
+    let server = MockServer::start().await;
+    mount_enrichment(&server).await;
+    let advisory = |id: &str, cve: &str| {
+        format!(
+            r#"{{"id":"{id}","upstream":["{cve}"],"affected":[{{"package":{{"ecosystem":"Rocky Linux:9","name":"openssl"}},"ranges":[{{"type":"ECOSYSTEM","events":[{{"introduced":"0"}},{{"fixed":"1:3.5.1-1.el9"}}]}}]}}]}}"#
+        )
+    };
+    let record = |from: &str| {
+        format!(
+            r#"{{"containers":{{"cna":{{"affected":[{{"vendor":"OpenSSL","product":"OpenSSL","defaultStatus":"unaffected","versions":[{{"version":"{from}","lessThan":"3.5.1","status":"affected","versionType":"semver"}}]}}]}}}}}}"#
+        )
+    };
+    for (cve, from) in [("CVE-2026-2001", "3.5.0"), ("CVE-2026-2002", "3.0.0")] {
+        Mock::given(method("GET"))
+            .and(path(format!("/cve/api/cve/{cve}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(record(from)))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/updates/v1/querybatch"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"results":[{"vulns":[{"id":"RLSA-2026:0001"},{"id":"RLSA-2026:0002"},{"id":"RLSA-2026:0003"}]}]}"#,
+        ))
+        .mount(&server)
+        .await;
+    for (route, body) in [
+        (
+            "RLSA-2026:0001",
+            advisory("RLSA-2026:0001", "CVE-2026-2001"),
+        ),
+        (
+            "RLSA-2026:0002",
+            advisory("RLSA-2026:0002", "CVE-2026-2002"),
+        ),
+        (
+            "RLSA-2026:0003",
+            advisory("RLSA-2026:0003", "CVE-2026-2003"),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/updates/v1/vulns/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+    }
+    let sb = Sandbox::new(&server.uri(), "/updates");
+    // Only the advisories and the records answer: nothing else is mocked.
+    let mut config = std::fs::read_to_string(sb.path().join("config.toml")).unwrap();
+    for source in ["rocky_errata", "rocky_modules", "rhel_unpatched"] {
+        config += "[sources.";
+        config += source;
+        config += "]\nenabled = false\nrequired = false\n";
+    }
+    config += "[sources.upstream_range]\nurl = \"";
+    config += &server.uri();
+    config += "/cve\"\n";
+    std::fs::write(sb.path().join("config.toml"), config).unwrap();
+    let out = run(
+        sb.cmd(),
+        vec![
+            "openssl@1:3.0.7-24.el9",
+            "--distro",
+            "rocky:9",
+            "-f",
+            "json",
+        ],
+    )
+    .await;
+    let v = json(&out);
+    let ids = |key: &str| -> Vec<&str> {
+        v["targets"][0][key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["id"].as_str().unwrap())
+            .collect()
+    };
+    // 2003 has no record: nothing says the old version lacks it.
+    assert_eq!(ids("findings"), ["CVE-2026-2002", "CVE-2026-2003"], "{v}");
+    assert_eq!(ids("unverified"), ["CVE-2026-2001"], "{v}");
+    assert_eq!(
+        v["targets"][0]["unverified"][0]["distro_status"]["vendor_state"],
+        "upstream says 3.0.7 is not affected; the fix came with a rebase to 3.5.1",
+        "{v}"
+    );
+}

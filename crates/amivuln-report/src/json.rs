@@ -915,6 +915,7 @@ mod tests {
             AlmaErrata,
             RockyErrata,
             AlpineUnfixed,
+            UpstreamRange,
         ]
     }
 

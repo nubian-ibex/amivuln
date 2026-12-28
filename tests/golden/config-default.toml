@@ -58,6 +58,11 @@ enabled = true
 required = true
 fallback = []
 
+[sources.upstream_range]
+enabled = true
+required = false
+fallback = []
+
 [sources.rhel_unpatched]
 enabled = true
 required = false
