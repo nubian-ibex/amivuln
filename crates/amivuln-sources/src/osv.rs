@@ -587,6 +587,28 @@ pub struct OsvEntry {
     pub informational: bool,
 }
 
+/// Whether an id read from a response or a repository may go into a URL.
+#[must_use]
+pub fn is_record_id(id: &str) -> bool {
+    let id = id.strip_prefix("UBUNTU-").unwrap_or(id);
+    crate::is_cve_id(id)
+}
+
+/// The rating a CVE's own record states, by its CVSS vector: `CRITICAL`,
+/// `HIGH`, `MEDIUM` or `LOW`. `None` for a withdrawn, unrated or unreadable
+/// record.
+#[must_use]
+pub fn cve_record_rating(bytes: &[u8]) -> Option<String> {
+    if bytes.len() > MAX_ADVISORY_BYTES {
+        return None;
+    }
+    let raw: RawVuln = serde_json::from_slice(bytes).ok()?;
+    if raw.withdrawn.is_some() {
+        return None;
+    }
+    advisory_severity(&raw, "").or_else(|| cvss4_rating(&raw, ""))
+}
+
 /// Advisories grouped by CVE.
 #[derive(Debug, Default)]
 pub struct OsvData {
@@ -843,6 +865,14 @@ impl OsvData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cve_record_is_rated_by_its_vector() {
+        let record = br#"{"id":"CVE-2026-8924","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"}]}"#;
+        assert_eq!(cve_record_rating(record).as_deref(), Some("CRITICAL"));
+        assert_eq!(cve_record_rating(br#"{"id":"CVE-2026-1"}"#), None);
+        assert_eq!(cve_record_rating(b"<html>"), None);
+    }
 
     #[test]
     fn language_advisories_carry_cves_and_every_fix() {

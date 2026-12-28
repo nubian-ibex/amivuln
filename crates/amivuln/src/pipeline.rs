@@ -795,7 +795,7 @@ fn judge(
 }
 
 /// Maps the textual severity of an advisory database to a [`Severity`].
-fn osv_severity(text: Option<&str>) -> Severity {
+pub(crate) fn osv_severity(text: Option<&str>) -> Severity {
     match text {
         Some("CRITICAL") => Severity::Critical,
         // Red Hat's "Important" is its second level.

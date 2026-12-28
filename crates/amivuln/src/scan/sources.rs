@@ -487,15 +487,18 @@ const MAX_MITIGATION_LOOKUPS: usize = 400;
 const MITIGATION_IN_FLIGHT: usize = 8;
 const REDHAT_URL: &str = "https://access.redhat.com";
 
-/// One CVE's lookup: its id, the mitigation (or why it cannot be read), and
-/// where the answer came from.
+/// What one CVE's document states: the mitigation and Red Hat's rating.
+type Stated = (Option<amivuln_core::Mitigation>, amivuln_core::Severity);
+
+/// One CVE's lookup: its id, what its document states (or why it cannot be
+/// read), and where the answer came from.
 type MitigationAnswer = (
     String,
-    Result<Option<amivuln_core::Mitigation>, String>,
+    Result<Option<Stated>, String>,
     Option<(SourceStatus, Duration)>,
 );
 
-/// The mitigations Red Hat publishes for `cves`, by CVE id.
+/// What Red Hat publishes for `cves`, by CVE id: mitigations and ratings.
 ///
 /// A CVE Red Hat has no document for (404) simply has none. Any other failure,
 /// a document that cannot be read, and CVEs beyond the lookup limit are named
@@ -505,11 +508,8 @@ pub(super) async fn load_mitigations(
     f: &Fetcher<'_>,
     cfg: &Config,
     cves: &[String],
-) -> (
-    std::collections::BTreeMap<String, amivuln_core::Mitigation>,
-    SourceReport,
-) {
-    use amivuln_sources::redhat::{document_url, parse_mitigation};
+) -> (std::collections::BTreeMap<String, Stated>, SourceReport) {
+    use amivuln_sources::redhat::{document_url, parse_mitigation, parse_severity};
     use futures_util::StreamExt;
     let required = cfg.sources.mitigations.required;
     let base = cfg
@@ -543,7 +543,7 @@ pub(super) async fn load_mitigations(
                     Ok(doc) => {
                         let meta = Some((doc.status.clone(), doc.age));
                         match parse_mitigation(&doc.body, cve) {
-                            Ok(m) => (cve.clone(), Ok(m), meta),
+                            Ok(m) => (cve.clone(), Ok(Some((m, parse_severity(&doc.body)))), meta),
                             Err(e) => (cve.clone(), Err(format!("{cve}: {e}")), meta),
                         }
                     }

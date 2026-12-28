@@ -6,9 +6,13 @@ use amivuln_sources::fetch::fetch_after_failure;
 use amivuln_sources::http::{HttpError, Response};
 use amivuln_sources::osv::UbuntuRecord;
 
+use crate::pipeline::osv_severity;
+use amivuln_core::Severity;
+
 use super::{
     Config, DistroData, Duration, Ecosystem, FetchError, Fetched, Fetcher, OsvData, PackageRef,
-    SourceId, SourceReport, SourceStatus, describe, fetch_cached_body, report_of, worse,
+    SourceId, SourceReport, SourceStatus, TargetReport, describe, fetch_cached_body, report_of,
+    worse,
 };
 
 pub(super) const OSV_URL: &str = "https://api.osv.dev";
@@ -357,6 +361,74 @@ fn apply_ubuntu_record(pkg: &PackageRef, data: &mut OsvData, cve: &str, record: 
     }
 }
 
+/// Rates the Fedora findings that have no severity, which is what a fix read
+/// from a changelog has, by the CVE's record in OSV. Nothing is asked when all
+/// are rated or OSV is disabled. A record that cannot be read leaves its
+/// finding unrated and the source failed, without making the run incomplete.
+pub(super) async fn rate_fedora_findings(
+    f: &Fetcher<'_>,
+    cfg: &Config,
+    reports: &mut [TargetReport],
+) -> Option<SourceReport> {
+    use futures_util::StreamExt;
+    if !cfg.sources.osv.enabled {
+        return None;
+    }
+    let unrated: std::collections::BTreeSet<String> = reports
+        .iter()
+        .filter(|t| matches!(t.package.ecosystem, Ecosystem::Fedora(_)))
+        .flat_map(|t| &t.findings)
+        .filter(|x| x.severity == Severity::Unknown && x.id.starts_with("CVE-"))
+        .map(|x| x.id.clone())
+        .collect();
+    if unrated.is_empty() {
+        return None;
+    }
+    let base = cfg.sources.osv.url.as_deref().unwrap_or(OSV_URL);
+    let answers: Vec<_> = futures_util::stream::iter(unrated)
+        .map(|cve| async move {
+            let answer = fetch_record(f, base, &cve, &cve).await;
+            (cve, answer)
+        })
+        .buffer_unordered(ADVISORY_PARALLEL)
+        .collect()
+        .await;
+    let mut ratings = std::collections::BTreeMap::new();
+    let (mut status, mut age) = (SourceStatus::Ok, Duration::ZERO);
+    let mut failed = 0_usize;
+    for (cve, answer) in answers {
+        match answer {
+            Ok((body, fetched, old)) => {
+                status = worse(status, fetched);
+                age = age.max(old);
+                if let Some(rating) = body
+                    .as_deref()
+                    .and_then(amivuln_sources::osv::cve_record_rating)
+                {
+                    ratings.insert(cve, osv_severity(Some(&rating)));
+                }
+            }
+            Err(_) => failed += 1,
+        }
+    }
+    for t in reports
+        .iter_mut()
+        .filter(|t| matches!(t.package.ecosystem, Ecosystem::Fedora(_)))
+    {
+        for x in &mut t.findings {
+            if x.severity == Severity::Unknown
+                && let Some(severity) = ratings.get(&x.id)
+            {
+                x.severity = *severity;
+            }
+        }
+    }
+    if failed > 0 {
+        status = SourceStatus::Failed(format!("the severity of {failed} CVEs could not be read"));
+    }
+    Some(report_of(SourceId::Osv, false, status, age))
+}
+
 /// The body cached for a record OSV has none of. No record looks like it.
 const ABSENT_RECORD: &[u8] = b"{\"amivuln\":\"no Ubuntu record\"}";
 
@@ -371,13 +443,29 @@ async fn fetch_ubuntu_record(
     let Some(id) = amivuln_sources::osv::ubuntu_record_id(cve) else {
         return Ok((None, SourceStatus::Ok, Duration::ZERO));
     };
+    let (body, status, age) = fetch_record(f, base, &id, cve).await?;
+    let record = match body {
+        Some(body) => amivuln_sources::osv::ubuntu_record(&body, cve).map_err(|e| e.to_string())?,
+        None => None,
+    };
+    Ok((record, status, age))
+}
+
+/// One record by id, `None` when OSV has none, which is remembered.
+async fn fetch_record(
+    f: &Fetcher<'_>,
+    base: &str,
+    id: &str,
+    cve: &str,
+) -> Result<(Option<Vec<u8>>, SourceStatus, Duration), String> {
+    if !amivuln_sources::osv::is_record_id(id) {
+        return Err(format!("{cve}: not a record id"));
+    }
     let key = format!("osv-advisory:{id}");
     let url = format!("{base}/v1/vulns/{id}");
     match fetch_cached_body(&f.ctx(), &key, &url, None).await {
         Ok(doc) if doc.body == ABSENT_RECORD => Ok((None, doc.status, doc.age)),
-        Ok(doc) => amivuln_sources::osv::ubuntu_record(&doc.body, cve)
-            .map(|record| (record, doc.status, doc.age))
-            .map_err(|e| e.to_string()),
+        Ok(doc) => Ok((Some(doc.body), doc.status, doc.age)),
         Err(FetchError::Unavailable(HttpError::Status(404))) => {
             // A cache write that fails only costs the next run a request.
             let _ = f.cache.put(&key, ABSENT_RECORD, None, None, f.now);
