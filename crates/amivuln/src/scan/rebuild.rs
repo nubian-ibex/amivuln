@@ -22,19 +22,19 @@ use super::{Config, Fetcher, Unfixed, report_of, worse};
 use crate::pipeline::{restore_epoch, rpm_version};
 
 /// The Rocky Linux releases and architectures of the packages in the run.
-fn releases_of(reports: &[TargetReport]) -> BTreeSet<(u16, &'static str)> {
+fn releases_of(resolved: &[(String, PackageRef)]) -> BTreeSet<(u16, &'static str)> {
     let rocky = |p: &PackageRef| match p.ecosystem {
         Ecosystem::Rocky(major) => Some(major),
         _ => None,
     };
     let known = |arch: &str| ARCHES.into_iter().find(|a| *a == arch);
     let mut found = BTreeSet::new();
-    let majors: BTreeSet<u16> = reports.iter().filter_map(|t| rocky(&t.package)).collect();
+    let majors: BTreeSet<u16> = resolved.iter().filter_map(|(_, p)| rocky(p)).collect();
     for major in majors {
-        let mut arches: BTreeSet<&'static str> = reports
+        let mut arches: BTreeSet<&'static str> = resolved
             .iter()
-            .filter(|t| rocky(&t.package) == Some(major))
-            .filter_map(|t| known(t.package.arch.as_deref()?))
+            .filter(|(_, p)| rocky(p) == Some(major))
+            .filter_map(|(_, p)| known(p.arch.as_deref()?))
             .collect();
         // A list without architectures, or of noarch packages alone.
         if arches.is_empty() {
@@ -224,22 +224,46 @@ fn add_alma_fixes(reports: &mut [TargetReport], redhat: &Unfixed, vex: &[VexStat
     }
 }
 
-/// Fills the gaps of OSV for every Rocky Linux and `AlmaLinux` package, and
-/// returns the report of Rocky's updateinfo; none when no Rocky Linux package is
-/// in the run.
-pub(super) async fn add_fixes(
+/// Rocky's own fixes, fetched while the advisories are.
+pub(super) struct Errata {
+    wanted: BTreeSet<(u16, &'static str)>,
+    fixes: BTreeMap<u16, VendorFixes>,
+    report: SourceReport,
+}
+
+/// The updateinfo of the releases among the packages; none when no Rocky Linux
+/// package is in the run.
+pub(super) async fn fetch_errata(
     f: &Fetcher<'_>,
     cfg: &Config,
+    resolved: &[(String, PackageRef)],
+) -> Option<Errata> {
+    let wanted = releases_of(resolved);
+    if wanted.is_empty() {
+        return None;
+    }
+    let (fixes, report) = load_errata(f, cfg, &wanted).await;
+    Some(Errata {
+        wanted,
+        fixes,
+        report,
+    })
+}
+
+/// Fills the gaps of OSV for every Rocky Linux and `AlmaLinux` package, and
+/// returns the report of Rocky's updateinfo.
+pub(super) fn add_fixes(
+    errata: Option<Errata>,
     reports: &mut [TargetReport],
     redhat: &Unfixed,
     vex: &[VexStatement],
 ) -> Option<SourceReport> {
     add_alma_fixes(reports, redhat, vex);
-    let wanted = releases_of(reports);
-    if wanted.is_empty() {
-        return None;
-    }
-    let (errata, mut report) = load_errata(f, cfg, &wanted).await;
+    let Errata {
+        wanted,
+        fixes: errata,
+        mut report,
+    } = errata?;
     for target in reports.iter_mut() {
         let Ecosystem::Rocky(major) = target.package.ecosystem else {
             continue;

@@ -570,7 +570,14 @@ async fn gather(
         };
     }
     let (distro_resolved, lang_resolved, separate_lang) = split_language(eco, resolved);
-    let (mut data, rep) = load_host_distro(fetcher, cfg, eco, &distro_resolved).await;
+    // Independent of each other, so none waits for another.
+    let ((mut data, rep), unfixed, open, errata) = futures_util::future::join4(
+        load_host_distro(fetcher, cfg, eco, &distro_resolved),
+        load_unfixed(fetcher, cfg, resolved),
+        alpine::fetch_open(fetcher, cfg, resolved),
+        rebuild::fetch_errata(fetcher, cfg, resolved),
+    )
+    .await;
     sources.extend(rep);
     sources.extend(load_fedora_changelog(fetcher, cfg, eco, data.as_mut(), &distro_resolved).await);
     // Packages of a Fedora or Arch image the host's data cannot judge use
@@ -615,7 +622,6 @@ async fn gather(
     {
         nvd_data = load_and_map_nvd(fetcher, cfg, resolved, &mut sources).await;
     }
-    let unfixed = load_unfixed(fetcher, cfg, resolved).await;
     let (rocky_builds, rocky_report) =
         apollo::load_rocky_builds(fetcher, cfg, &distro_resolved, data.as_ref()).await;
     sources.extend(rocky_report);
@@ -637,9 +643,9 @@ async fn gather(
         vex,
     );
 
-    sources.extend(rebuild::add_fixes(fetcher, cfg, &mut reports, &unfixed, vex).await);
+    sources.extend(rebuild::add_fixes(errata, &mut reports, &unfixed, vex));
     sources.extend(add_unfixed(unfixed, &mut reports, vex));
-    sources.extend(alpine::add_open(fetcher, cfg, &mut reports, vex).await);
+    sources.extend(alpine::add_open(open, &mut reports, vex));
     sources.extend(fedora_lower_bound(&reports));
     refine(fetcher, cfg, &mut reports, &mut sources, vex).await;
 
