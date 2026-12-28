@@ -1,0 +1,57 @@
+# fedora-glibc: glibc 2.43. Built by bench/truth/build.py.  Raw: no override applied.
+# Columns: CVE, class, evidence.
+CVE-2023-4527	out	upstream range
+CVE-2023-4806	out	upstream range
+CVE-2023-4911	out	upstream range
+CVE-2023-5156	affected	upstream range, no patch named
+CVE-2023-6246	out	upstream range
+CVE-2023-6779	out	upstream range
+CVE-2023-6780	out	upstream range
+CVE-2023-25139	out	upstream range
+CVE-2024-2961	out	upstream range
+CVE-2024-33599	out	upstream range
+CVE-2024-33600	out	upstream range
+CVE-2024-33601	out	upstream range
+CVE-2024-33602	out	upstream range
+CVE-2025-0395	fixed	glibc.spec
+CVE-2025-4802	fixed	glibc.spec
+CVE-2025-5702	fixed	glibc.spec
+CVE-2025-5745	fixed	glibc.spec
+CVE-2025-8058	out	upstream range
+CVE-2025-15281	fixed	glibc.spec
+CVE-2026-0861	fixed	glibc.spec
+CVE-2026-0915	fixed	glibc.spec
+CVE-2026-3904	out	upstream range
+CVE-2026-4046	affected	upstream range, no patch named
+CVE-2026-4437	affected	upstream range, no patch named
+CVE-2026-4438	affected	upstream range, no patch named
+CVE-2026-5358	affected	upstream range, no patch named
+CVE-2026-5435	affected	upstream range, no patch named
+CVE-2026-5450	affected	upstream range, no patch named
+CVE-2026-5928	affected	upstream range, no patch named
+CVE-2026-6238	affected	upstream range, no patch named
+CVE-2026-6368	affected	upstream range, no patch named
+CVE-2026-6791	affected	upstream range, no patch named
+CVE-2026-8674	affected	upstream range, no patch named
+CVE-2026-18374	affected	upstream range, no patch named
+CVE-2026-19499	affected	upstream range, no patch named
+CVE-2026-19542	affected	upstream range, no patch named
+CVE-2026-77117	affected	upstream range, no patch named
+CVE-2026-80489	affected	upstream range, no patch named
+CVE-2026-84243	affected	upstream range, no patch named
+CVE-2026-86805	affected	upstream range, no patch named
+CVE-2026-89092	affected	upstream range, no patch named
+CVE-2026-95818	affected	upstream range, no patch named
+CVE-2026-97399	affected	upstream range, no patch named
+CVE-2026-100290	affected	upstream range, no patch named
+CVE-2026-115819	affected	upstream range, no patch named
+CVE-2026-121757	affected	upstream range, no patch named
+CVE-2026-121758	affected	upstream range, no patch named
+CVE-2026-122054	out	upstream range
+CVE-2026-124024	affected	upstream range, no patch named
+CVE-2026-126765	affected	upstream range, no patch named
+CVE-2026-136270	affected	upstream range, no patch named
+CVE-2026-145112	affected	upstream range, no patch named
+CVE-2026-146837	affected	upstream range, no patch named
+CVE-2026-146838	affected	upstream range, no patch named
+CVE-2026-148716	affected	upstream range, no patch named

@@ -536,6 +536,10 @@ is never executed.
 
 ## Go and Rust programs nothing owns
 
+**Known defect:** this does not work with the binaries Go and cargo-auditable
+write today; the file is reported as unresolved (`bench/README.md`,
+2026-12-28). What follows is the intended behaviour.
+
 When a path target is not owned by a package and has no package note, amivuln
 reads the Go modules (build information) or Rust crates (cargo-auditable data)
 the program declares and asks OSV about each exact version. Findings show the
