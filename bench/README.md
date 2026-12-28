@@ -576,3 +576,14 @@ Of the two outside the truth for OpenSSL, one is a CVE the truth marks as not
 in the build and one the truth does not list. A query takes about 1 s from the
 cache.
 
+### Go and Rust again, with the parsers fixed
+
+The two programs rebuilt from the same sources, without a direct
+`golang.org/x/text` import, so the union differs from the run above. All tools
+ran on the same files. No truth exists, so this is agreement only.
+
+| Program | amivuln | Grype | Trivy | govulncheck | cargo-audit |
+| --- | --- | --- | --- | --- | --- |
+| Go (union 99) | 99 | 11 | 99 | 87 | not applicable |
+| Rust (union 5) | 5 | 3 | 3 | not applicable | 4 |
+

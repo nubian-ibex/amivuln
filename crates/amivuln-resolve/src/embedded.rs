@@ -6,14 +6,16 @@
 //!
 //! - the systemd package note `.note.package` (FDO, note type `0x4f3c`),
 //!   whose JSON payload carries the packaging system, package name and version;
-//! - the Go build information block (`\xff Go buildinf:`), whose embedded
-//!   `go.mod` text lists the main module and the required modules;
-//! - the cargo-auditable `.dep-v0` section, a JSON array of crates.
+//! - the Go build information block (`\xff Go buildinf:`), which names the
+//!   toolchain (and so the standard library) and the modules built in;
+//! - the cargo-auditable `.dep-v0` section, zlib-compressed JSON listing the
+//!   crates.
 //!
 //! Everything is bounded: reads stop at a size limit and every offset is
 //! validated before use, so a malformed file is a miss, never a crash.
 
 use std::collections::BTreeSet;
+use std::io::Read;
 
 /// Largest file read for embedded detection.
 pub const MAX_EMBEDDED_FILE: u64 = 512 * 1024 * 1024;
@@ -386,108 +388,133 @@ fn parse_package_note(desc: &[u8]) -> Option<Detected> {
 /// The Go build information magic.
 const GO_MAGIC: &[u8] = b"\xff Go buildinf:";
 
-/// Parses the Go buildinfo block: every required module with a version from
-/// the embedded `go.mod` text (build info format v2). The main module has no
-/// version of its own in the blob, so only requirements are reported.
+/// Most of the module list read.
+const MAX_MODINFO: usize = 1024 * 1024;
+
+/// Parses the Go build information: the standard library at the toolchain's
+/// version, and every dependency module. The main module has no version of
+/// its own, so it is not reported. Only the layout of Go 1.18 and later is
+/// read, where both strings follow a 32-byte header.
 fn parse_go_buildinfo(bytes: &[u8]) -> Vec<Detected> {
-    let Some(text) = go_buildinfo_text(bytes) else {
-        return Vec::new();
-    };
-    go_mod_packages(&text)
+    // A Go program that reads build information holds the magic as a constant
+    // too, so every occurrence is tried.
+    let mut from = 0;
+    while let Some(rest) = bytes.get(from..) {
+        let Some(at) = find(rest, GO_MAGIC).map(|hit| from + hit) else {
+            break;
+        };
+        if let Some((toolchain, modules)) =
+            go_buildinfo_strings(bytes.get(at..).unwrap_or_default())
+        {
+            let mut found = go_modules(&modules);
+            found.extend(go_stdlib(&toolchain));
+            return found;
+        }
+        from = at + 1;
+    }
+    Vec::new()
 }
 
-/// The embedded `go.mod` text of the buildinfo block, when well-formed.
-fn go_buildinfo_text(bytes: &[u8]) -> Option<String> {
-    let at = find(bytes, GO_MAGIC)?;
-    let head = bytes.get(at..at.checked_add(GO_MAGIC.len() + 2)?)?;
-    let ptr_size = *head.get(GO_MAGIC.len())?;
-    let flags = *head.get(GO_MAGIC.len() + 1)?;
-    if ptr_size != 8 && ptr_size != 4 {
+/// The toolchain version and the module list of the block starting `blob`.
+fn go_buildinfo_strings(blob: &[u8]) -> Option<(String, String)> {
+    let ptr_size = *blob.get(GO_MAGIC.len())?;
+    let flags = *blob.get(GO_MAGIC.len() + 1)?;
+    // Without flag 2 the header holds pointers to the strings (Go 1.17 and
+    // older), which are not followed.
+    if (ptr_size != 8 && ptr_size != 4) || flags & 2 == 0 {
         return None;
     }
-    // v1 has two NUL-terminated strings and no module text; only v2 (flags
-    // bit 1) embeds the `go.mod` content this parser needs.
-    if flags & 2 == 0 {
+    let mut pos = 32;
+    let toolchain = go_string(blob, &mut pos, 256)?;
+    let toolchain = std::str::from_utf8(toolchain).ok()?.to_owned();
+    if !toolchain.starts_with("go") {
         return None;
     }
-    let base = at + GO_MAGIC.len() + 2;
-    let read_varint = |pos: &mut usize| -> Option<u64> {
-        let mut value = 0u64;
-        let mut shift = 0;
-        loop {
-            let b = *bytes.get(*pos)?;
-            *pos += 1;
-            value |= u64::from(b & 0x7f) << shift;
-            if b & 0x80 == 0 {
-                return Some(value);
-            }
-            shift += 7;
-            if shift > 63 {
+    let mut modules = go_string(blob, &mut pos, MAX_MODINFO)?;
+    // The linker wraps the list in two 16-byte markers.
+    if modules.len() >= 33 && modules.get(modules.len() - 17) == Some(&b'\n') {
+        modules = modules.get(16..modules.len() - 16)?;
+    }
+    let modules = std::str::from_utf8(modules).ok()?.to_owned();
+    Some((toolchain, modules))
+}
+
+/// A string prefixed by its length as a varint, advancing `pos` past it.
+fn go_string<'a>(blob: &'a [u8], pos: &mut usize, max: usize) -> Option<&'a [u8]> {
+    let mut len = 0usize;
+    for shift in [0, 7, 14, 21] {
+        let b = *blob.get(*pos)?;
+        *pos += 1;
+        len |= usize::from(b & 0x7f) << shift;
+        if b & 0x80 == 0 {
+            if len > max {
                 return None;
             }
+            let text = blob.get(*pos..pos.checked_add(len)?)?;
+            *pos += len;
+            return Some(text);
         }
-    };
-    let mut pos = base;
-    let _gover_off = read_varint(&mut pos)?;
-    let _gover_len = read_varint(&mut pos)?;
-    let mod_off = usize::try_from(read_varint(&mut pos)?).ok()?;
-    let mod_len = usize::try_from(read_varint(&mut pos)?).ok()?;
-    if mod_len == 0 || mod_len > 1024 * 1024 {
-        return None;
     }
-    let start = at.checked_add(mod_off)?;
-    let text = bytes.get(start..start.checked_add(mod_len)?)?;
-    std::str::from_utf8(text).ok().map(str::to_owned)
+    None
 }
 
-/// Extracts every versioned requirement from a `go.mod` text.
-fn go_mod_packages(text: &str) -> Vec<Detected> {
-    let mut found = Vec::new();
-    let mut in_require = false;
+/// The dependencies of a module list: `dep<TAB>path<TAB>version` lines, each
+/// replaced by the `=>` line that follows it, if one does.
+fn go_modules(text: &str) -> Vec<Detected> {
+    let mut modules: Vec<Option<(&str, &str)>> = Vec::new();
+    let mut after_dep = false;
     for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with("require (") {
-            in_require = true;
-            continue;
+        let mut fields = line.split('\t');
+        let kind = fields.next().unwrap_or_default();
+        let module = fields.next().zip(fields.next());
+        match kind {
+            "dep" => modules.push(module),
+            // A replacement by a local directory has no version: dropped.
+            "=>" if after_dep => {
+                if let Some(last) = modules.last_mut() {
+                    *last = module;
+                }
+            }
+            _ => {}
         }
-        if in_require && line == ")" {
-            in_require = false;
-            continue;
-        }
-        let spec = if let Some(rest) = line.strip_prefix("require ") {
-            rest
-        } else if in_require && !line.is_empty() && !line.starts_with("//") {
-            line
-        } else {
-            continue;
-        };
-        let mut parts = spec.split_whitespace();
-        let Some(name) = parts.next() else {
-            continue;
-        };
-        let Some(version) = parts.next() else {
-            continue;
-        };
-        if is_module_name(name) && is_semverish(version) {
-            found.push(Detected {
-                name: name.to_owned(),
-                version: version.to_owned(),
-                origin: Origin::GoBuildinfo,
-                pkg_type: None,
-            });
-        }
+        after_dep = kind == "dep";
     }
-    found
+    modules
+        .into_iter()
+        .flatten()
+        .filter(|(name, version)| is_module_name(name) && is_semverish(version))
+        .map(|(name, version)| go_package(name, version.to_owned()))
+        .collect()
 }
 
-/// A module path: dot-separated with at least one slash-joined element.
+/// The standard library, which OSV versions as the toolchain: `go1.24.0`, or
+/// `go1.20` for `1.20.0`. A pre-release or development toolchain is not named.
+fn go_stdlib(toolchain: &str) -> Option<Detected> {
+    let version = toolchain.strip_prefix("go")?.split_whitespace().next()?;
+    let version = if version.split('.').count() == 2 {
+        format!("v{version}.0")
+    } else {
+        format!("v{version}")
+    };
+    is_semverish(&version).then(|| go_package("stdlib", version))
+}
+
+fn go_package(name: &str, version: String) -> Detected {
+    Detected {
+        name: name.to_owned(),
+        version,
+        origin: Origin::GoBuildinfo,
+        pkg_type: None,
+    }
+}
+
+/// A module path, or `stdlib`.
 fn is_module_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 256
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._/-~+".contains(&b))
-        && name.contains('/')
 }
 
 /// Accepts `v1.2.3`, `v1.2.3-rc.1` and pseudo-versions.
@@ -497,37 +524,79 @@ fn is_semverish(v: &str) -> bool {
     core.split('.').count() == 3 && core.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
-/// The cargo-auditable marker inside `.dep-v0`.
-const AUDITABLE_MAGIC: &[u8] = b"AUDITABLE_V0D";
+/// Most of the decompressed cargo-auditable JSON read.
+const MAX_DEPENDENCY_JSON: u64 = 8 * 1024 * 1024;
 
-/// Parses the cargo-auditable dependency list: after the marker, a JSON array
-/// of `[name, version, [dependencies...]]` rows.
+#[derive(serde::Deserialize)]
+struct AuditableList {
+    packages: Vec<AuditableCrate>,
+}
+
+#[derive(serde::Deserialize)]
+struct AuditableCrate {
+    name: String,
+    version: String,
+    #[serde(default)]
+    source: String,
+    kind: Option<String>,
+}
+
+/// Parses the `.dep-v0` section cargo-auditable writes: zlib-compressed JSON.
+/// Build-time crates are not in the program, and local ones (the program's
+/// own) are not the crates.io packages of the same name.
 fn parse_cargo_auditable(bytes: &[u8]) -> Vec<Detected> {
-    let Some(at) = find(bytes, AUDITABLE_MAGIC) else {
+    let Some(section) = elf_section(bytes, b".dep-v0") else {
         return Vec::new();
     };
-    let start = at + AUDITABLE_MAGIC.len();
-    let Some(window) = bytes.get(start..(start + 1024 * 1024).min(bytes.len())) else {
+    let mut json = Vec::new();
+    let read = flate2::read::ZlibDecoder::new(section)
+        .take(MAX_DEPENDENCY_JSON + 1)
+        .read_to_end(&mut json);
+    if read.is_err() || json.len() as u64 > MAX_DEPENDENCY_JSON {
+        return Vec::new();
+    }
+    let Ok(list) = serde_json::from_slice::<AuditableList>(&json) else {
         return Vec::new();
     };
-    let Some(end) = window.iter().rposition(|b| *b == b']') else {
-        return Vec::new();
-    };
-    let Some(rows_json) = window.get(..=end) else {
-        return Vec::new();
-    };
-    let Ok(rows) = serde_json::from_slice::<Vec<(String, String, Vec<String>)>>(rows_json) else {
-        return Vec::new();
-    };
-    rows.into_iter()
-        .filter(|(name, version, _)| !name.is_empty() && !version.is_empty() && name.len() <= 256)
-        .map(|(name, version, _)| Detected {
-            name,
-            version,
+    list.packages
+        .into_iter()
+        .filter(|c| c.kind.as_deref() != Some("build") && c.source != "local")
+        .filter(|c| !c.name.is_empty() && !c.version.is_empty() && c.name.len() <= 256)
+        .map(|c| Detected {
+            name: c.name,
+            version: c.version,
             origin: Origin::CargoAuditable,
             pkg_type: None,
         })
         .collect()
+}
+
+/// The contents of the named section of a little-endian ELF64 file.
+fn elf_section<'a>(bytes: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    if !bytes.starts_with(b"\x7fELF") || bytes.get(4) != Some(&2) || bytes.get(5) != Some(&1) {
+        return None;
+    }
+    let shoff = e64(bytes, 0x28)?;
+    let size = e16(bytes, 0x3a)?;
+    let count = e16(bytes, 0x3c)?;
+    let names_at = e16(bytes, 0x3e)?;
+    if size < 64 {
+        return None;
+    }
+    // Name offset and contents of section `i`.
+    let section = |i: u64| -> Option<(usize, &'a [u8])> {
+        let at = usize::try_from(shoff.checked_add(i.checked_mul(size)?)?).ok()?;
+        let header = bytes.get(at..at.checked_add(64)?)?;
+        let offset = usize::try_from(e64(header, 24)?).ok()?;
+        let len = usize::try_from(e64(header, 32)?).ok()?;
+        let data = bytes.get(offset..offset.checked_add(len)?)?;
+        Some((usize::try_from(u32le(header)).ok()?, data))
+    };
+    let (_, names) = section(names_at)?;
+    (0..count).filter_map(section).find_map(|(at, data)| {
+        let tail = names.get(at..)?.strip_prefix(name)?;
+        (tail.first() == Some(&0)).then_some(data)
+    })
 }
 
 /// Finds the first occurrence of `needle`, skipping quickly to candidates by
@@ -611,14 +680,15 @@ mod tests {
             names,
             [
                 ("github.com/pkg/errors", "v0.9.1"),
-                ("golang.org/x/net", "v0.7.0")
+                ("golang.org/x/net", "v0.7.0"),
+                ("stdlib", "v1.24.0")
             ]
         );
         let rust = detect_bytes(&fixture(include_str!(
             "../../../tests/fixtures/elf/rust-app.bin.hex"
         )));
         let names: Vec<&str> = rust.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["serde", "time"]);
+        assert_eq!(names, ["libc", "serde", "time"]);
     }
 
     #[test]
@@ -688,75 +758,42 @@ mod tests {
     }
 
     #[test]
-    fn go_mod_text_yields_the_requirements() {
-        let text = "module example.com/app\n\ngo 1.22\n\nrequire (\n\tgithub.com/x/y v1.2.3\n\tgolang.org/x/crypto v0.17.0 // indirect\n)\n";
-        let found = go_mod_packages(text);
-        let names: Vec<&str> = found.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["github.com/x/y", "golang.org/x/crypto"]);
-        assert_eq!(found[0].version, "v1.2.3");
-    }
-
-    #[test]
-    fn go_buildinfo_blob_is_parsed() {
-        // Build the v2 blob: magic, ptr size, flags, varint offsets into a
-        // string table that follows the header.
-        let text = b"module example.com/app\n\ngo 1.22\n\nrequire example.com/dep v1.2.3\n";
-        let mut blob: Vec<u8> = Vec::new();
-        blob.extend_from_slice(GO_MAGIC);
-        blob.push(8); // pointer size
-        blob.push(2); // flags: v2
-        let varint = |mut v: u64, out: &mut Vec<u8>| {
-            loop {
-                let b = (v & 0x7f) as u8;
-                v >>= 7;
-                if v == 0 {
-                    out.push(b);
-                    break;
-                }
-                out.push(b | 0x80);
-            }
-        };
-        let gover = b"go1.22.0";
-        // Offsets are relative to the start of the blob: the version string
-        // and the mod text sit right after these four varints.
-        let strings_at = blob.len() as u64 + 4;
-        varint(strings_at, &mut blob);
-        varint(gover.len() as u64, &mut blob);
-        varint(strings_at + gover.len() as u64, &mut blob);
-        varint(text.len() as u64, &mut blob);
-        blob.extend_from_slice(gover);
-        blob.extend_from_slice(text);
-        let found = parse_go_buildinfo(&blob);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].name, "example.com/dep");
-        assert_eq!(found[0].version, "v1.2.3");
-    }
-
-    #[test]
-    fn cargo_auditable_rows_are_parsed() {
-        let marker = AUDITABLE_MAGIC;
-        let rows = br#"[["serde","1.0.203",["serde_derive"]],["libc","0.2.153",[]]]"#;
-        let mut blob: Vec<u8> = Vec::new();
-        blob.extend_from_slice(marker);
-        blob.extend_from_slice(rows);
-        let found = parse_cargo_auditable(&blob);
+    fn replaced_and_unversioned_go_modules_are_followed() {
+        let text = "path\texample.com/app\nmod\texample.com/app\t(devel)\t\n\
+                    dep\texample.com/a\tv1.0.0\th1:x\n=>\texample.com/fork\tv1.0.1\th1:y\n\
+                    dep\texample.com/b\tv1.0.0\n=>\t./local\t(devel)\t\n\
+                    dep\tgotest.tools\tv2.2.0+incompatible\th1:z\nbuild\t-compiler=gc\n";
+        let names: Vec<(String, String)> = go_modules(text)
+            .into_iter()
+            .map(|d| (d.name, d.version))
+            .collect();
         assert_eq!(
-            found,
-            vec![
-                Detected {
-                    name: "serde".to_owned(),
-                    version: "1.0.203".to_owned(),
-                    origin: Origin::CargoAuditable,
-                    pkg_type: None
-                },
-                Detected {
-                    name: "libc".to_owned(),
-                    version: "0.2.153".to_owned(),
-                    origin: Origin::CargoAuditable,
-                    pkg_type: None
-                }
+            names,
+            [
+                ("example.com/fork".to_owned(), "v1.0.1".to_owned()),
+                ("gotest.tools".to_owned(), "v2.2.0+incompatible".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn the_toolchain_is_the_standard_library_version() {
+        let version = |v| go_stdlib(v).map(|d| d.version);
+        assert_eq!(version("go1.20").as_deref(), Some("v1.20.0"));
+        assert_eq!(
+            version("go1.24.3 X:boringcrypto").as_deref(),
+            Some("v1.24.3")
+        );
+        assert_eq!(version("go1.25rc1"), None);
+    }
+
+    #[test]
+    fn the_go_magic_alone_does_not_hide_the_real_block() {
+        let real = fixture(include_str!("../../../tests/fixtures/elf/go-app.bin.hex"));
+        let mut bytes = GO_MAGIC.to_vec();
+        bytes.extend_from_slice(&[0; 48]);
+        bytes.extend_from_slice(&real);
+        assert_eq!(parse_go_buildinfo(&bytes).len(), 3);
     }
 
     #[test]
@@ -803,7 +840,8 @@ mod tests {
         elf.extend_from_slice(&[0xffu8; 128]);
         assert!(detect_bytes(&elf).is_empty());
         assert!(parse_package_note(b"{").is_none());
-        assert!(go_mod_packages("module only").is_empty());
-        assert!(parse_cargo_auditable(b"AUDITABLE_V0D not json").is_empty());
+        assert!(go_modules("module only").is_empty());
+        assert!(parse_go_buildinfo(GO_MAGIC).is_empty());
+        assert!(parse_cargo_auditable(b"\x7fELF\x02\x01 .dep-v0").is_empty());
     }
 }

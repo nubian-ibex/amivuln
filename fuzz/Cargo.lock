@@ -50,6 +50,7 @@ version = "1.11.1"
 dependencies = [
  "amivuln-core",
  "amivuln-version",
+ "flate2",
  "rusqlite",
  "serde",
  "serde_json",

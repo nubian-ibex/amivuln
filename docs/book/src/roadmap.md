@@ -161,11 +161,9 @@ above so that it sees the final code. All of it is still open:
 
 Found while testing and not fixed yet.
 
-- **The modules of a Go binary and the crates of a Rust binary are not read**:
-  the two parsers expect layouts that Go and cargo-auditable do not write, so
-  the file is reported as unresolved.
 - On Fedora, a CVE fixed by an earlier update that no changelog entry names is
   not reported (ADR-0044). The output says the result is a lower bound.
+- `pkg:golang` and `pkg:cargo` purls are refused as targets.
 - On Alpine, a CVE with no released fix is not reported, because Alpine's
   database does not list it. The output says so (`alpine-unfixed`, ADR-0043).
 - On Rocky Linux 10, a fix that neither OSV's copy of the advisories nor

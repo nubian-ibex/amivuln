@@ -536,13 +536,10 @@ is never executed.
 
 ## Go and Rust programs nothing owns
 
-**Known defect:** this does not work with the binaries Go and cargo-auditable
-write today; the file is reported as unresolved (`bench/README.md`,
-2026-12-28). What follows is the intended behaviour.
-
 When a path target is not owned by a package and has no package note, amivuln
-reads the Go modules (build information) or Rust crates (cargo-auditable data)
-the program declares and asks OSV about each exact version. Findings show the
+reads the Go modules and toolchain (build information, Go 1.18 and later; the
+toolchain is the `stdlib` package) or Rust crates (cargo-auditable data) the
+program declares and asks OSV about each exact version. Findings show the
 lowest fixed version above the installed one, and `update_hint` says the program
 has to be rebuilt, because no package manager can update a statically linked
 dependency. Files that a package owns are deliberately not expanded this way:
