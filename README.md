@@ -36,11 +36,11 @@ result: complete
 
 ## Highlights
 
-- **Backport-aware.** The distribution's status decides, never an upstream version range.
+- **Backport-aware.** The distribution's status decides. Upstream data is used where it is silent or speaks of another build: the CVEs Alpine has not fixed, and flaws a RHEL rebase brought into its errata, both marked in the finding.
 - **Honest about gaps.** Every result lists the status of each data source. If a required source is down the result is *incomplete* and the exit code is `2`, so an outage never looks like a clean scan.
 - **Unverified is not affected.** Findings the distribution cannot confirm are listed apart and never counted with the affected ones.
 - **Built for CI.** `amivuln --all --fail-on high`, versioned JSON with a published schema, deterministic output, stable exit codes.
-- **Private.** Only the ecosystem, package name and version leave the host. No telemetry.
+- **Private.** Package names, versions and ids of CVEs and advisories leave the host, nothing that identifies it ([details](docs/book/src/security.md)). No telemetry.
 - **Safe to run.** It never executes the target, runs system tools from fixed paths with limits, and treats advisory data as untrusted.
 - **Verifiable releases.** Checksums, GitHub build attestations, a cosign signature and an SBOM.
 
