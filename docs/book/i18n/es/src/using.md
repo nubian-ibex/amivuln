@@ -82,7 +82,7 @@ permissions:
   attestations: read
   security-events: write
 steps:
-  - uses: nubian-ibex/amivuln-action@5c61781a5497fbcb34401a5b2d2eee54a59e9ebc # v0.1.1
+  - uses: nubian-ibex/amivuln-action@100e66b496c2fb50262bdadbe68904165d862532 # v0.2.0
     with:
       args: --all --fail-on high -f sarif --output amivuln.sarif
   - uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
