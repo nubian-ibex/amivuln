@@ -587,3 +587,77 @@ ran on the same files. No truth exists, so this is agreement only.
 | Go (union 99) | 99 | 11 | 99 | 87 | not applicable |
 | Rust (union 5) | 5 | 3 | 3 | not applicable | 4 |
 
+
+## Result (2026-12-28, all eighteen targets)
+
+The targets of the runs above, measured again on the same day: Debian 12.0,
+Rocky Linux 9.3, Ubuntu 24.04, Alpine 3.22, AlmaLinux 9.5 and Fedora 44, the
+same images and package versions, the same truth method. amivuln built from
+the change that reports Alpine's open CVEs (ADR-0045, static musl binary),
+Grype 0.122.1 (database v6.1.11, built 2026-12-28), Trivy 0.77.0 (database of
+2026-12-28). cve-bin-tool was not rerun. The Ubuntu snapshot now redirects to
+HTTPS, so the image is built with the host's CA bundle for that step only.
+
+### The truth was reviewed again
+
+`overrides.tsv` got 21 rows, all code the x86_64 build does not contain,
+taken from the text of each CVE and the build's features (`curl -V` on
+Fedora): Fedora had none before, and POWER8 code in glibc and SCP with
+libssh2 in curl-minimal had been missed on other distributions. The review
+read every positive of the Fedora targets, not only the disagreements.
+
+### Reviewed truth
+
+True positives / false positives / false negatives:
+
+| Target (positives) | amivuln | Grype | Trivy |
+| --- | --- | --- | --- |
+| Debian curl (50) | 50/5/0 | 50/5/0 | 50/5/0 |
+| Debian OpenSSL (55) | 55/2/0 | 55/2/0 | 55/2/0 |
+| Debian glibc (17) | 17/0/0 | 17/0/0 | 17/0/0 |
+| Rocky curl (29) | 27/16/2 | 27/16/2 | 13/17/16 |
+| Rocky OpenSSL (55) | 53/34/2 | 53/34/2 | 41/32/14 |
+| Rocky glibc (11) | 11/0/0 | 11/0/0 | 11/0/0 |
+| Ubuntu curl (44) | 40/4/4 | 40/4/4 | 40/4/4 |
+| Ubuntu OpenSSL (48) | 48/2/0 | 48/2/0 | 47/2/1 |
+| Ubuntu glibc (41) | 39/1/2 | 39/0/2 | 39/0/2 |
+| Alpine curl (54) | 54/0/0 | 53/0/1 | 19/0/35 |
+| Alpine OpenSSL (72) | 70/0/2 | 71/0/1 | 57/0/15 |
+| Alpine musl (2) | 2/0/0 | 2/0/0 | 2/0/0 |
+| AlmaLinux curl (28) | 26/16/2 | 26/16/2 | 12/1/16 |
+| AlmaLinux OpenSSL (3) | 2/73/1 | 2/73/1 | 1/66/2 |
+| AlmaLinux glibc (34) | 31/2/3 | 31/2/3 | 24/1/10 |
+| Fedora curl (62) | 40/0/22 | 40/0/22 | 0/0/62 |
+| Fedora OpenSSL (58) | 28/1/30 | 1/0/57 | 0/0/58 |
+| Fedora glibc (32) | 20/0/12 | 1/0/31 | 0/0/32 |
+| Total (695) | 613/156/82 | 567/154/128 | 428/130/267 |
+| Without Fedora (543) | 525/155/18 | 525/154/18 | 428/130/115 |
+
+Raw truth (before any hand decision): amivuln 686/156/147 of 833, Grype
+637/154/196, Trivy 453/130/380.
+
+What this says:
+
+- **Outside Fedora amivuln and Grype are even**, within one CVE. The lead in
+  the total is Fedora alone, where Grype reads advisories only and Trivy has
+  no data.
+- **False positives are not better.** 107 of amivuln's 156 are on OpenSSL on
+  Rocky and AlmaLinux, 98 of them with a fix "in" 3.2.2 or 3.5.x: RHEL 9
+  rebased OpenSSL, and the errata of the rebased package list CVEs of code the
+  installed version does not have. Grype shares them because both follow the
+  distribution's data.
+- **The Alpine numbers share an origin with the truth.** OSV's upstream
+  records for curl and OpenSSL, which amivuln now reads, come from the same
+  projects' advisories the truth is built from. The `nginx:1.29.0-alpine`
+  total (289 CVEs against Grype's 274) covers packages with no truth.
+- **Fedora still misses 64 of 152**: fixes no changelog entry names.
+
+### Time
+
+Median of five runs with warm caches, `podman export` included for amivuln
+only: amivuln 0.45 to 1.7 s, Grype 3.0 to 5.0 s, Trivy 0.16 to 0.45 s.
+A first run of amivuln with an empty cache, whole image: 19 to 28 s, and 58 s
+on Rocky Linux 9.3. Grype's and Trivy's first runs, which download their
+databases, were not measured.
+
+Go and Rust programs were not rerun.

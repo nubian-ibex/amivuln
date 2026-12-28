@@ -187,5 +187,5 @@ CVE-2026-8674	affected-open	not yet assigned
 CVE-2026-86805	affected-open	not yet assigned	
 CVE-2026-89092	affected-open	not yet assigned	
 CVE-2026-95818	affected-open	not yet assigned	
-CVE-2026-97399	affected-open	not yet assigned	
+CVE-2026-97399	not-built	POWER8 only
 TEMP-0552518-ADA4BA	fixed-before	2.10.1-7	unimportant
