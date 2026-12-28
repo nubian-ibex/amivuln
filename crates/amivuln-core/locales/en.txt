@@ -2,6 +2,7 @@
 # (English is used) but may not add one or change its {placeholders}.
 
 counts.unverified =   {n} finding(s) could not be verified against distro data (listed apart, not counted above)
+counts.informational =   {n} notice(s), such as an unmaintained package: not a flaw, not counted
 fix.fixed_in =   Fixed in: {version}  ({hint})
 hint.rebuild = rebuild or replace the program with a fixed dependency
 footer.unresolved = unresolved
@@ -20,6 +21,7 @@ finding.ransomware = , ransomware
 finding.accepted = ACCEPTED ({reason})
 detail.affected =   Affected:
 detail.unverified =   Unverified (no distro statement):
+detail.informational =   Notices (no flaw, not counted):
 pending.none = no pending update closes an affected finding
 pending.none_partial = no pending update closes an affected finding among the packages that were checked
 pending.summary = {updates} update(s) close {closed} finding(s), {kev} in KEV
@@ -58,6 +60,7 @@ explain.line =       why: {text}
 explain.affected_fix = {package} {installed} is older than {fixed}, the build that fixes this CVE in the distribution's data. Installing {fixed} or later closes it.
 explain.affected_no_fix = The data lists {package} {installed} as affected and states no fixed version: no update closes it yet.
 explain.unverified = The distribution's data has no statement for {package} {installed}, or its versions cannot be compared, so this is reported apart and not counted as a violation.
+explain.informational = This is a notice about {package} {installed}, such as that it is no longer maintained. It states no flaw and is not counted.
 explain.patched = The distribution's data says {package} {installed} already fixed this CVE.
 explain.not_affected = {package} is not affected: {why}.
 explain.heuristic = The package was identified from a version banner in the file, which a distribution may have patched without changing it: treat the match as a lead.

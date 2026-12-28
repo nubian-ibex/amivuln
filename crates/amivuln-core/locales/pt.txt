@@ -3,6 +3,7 @@
 # português como língua materna.
 
 counts.unverified =   {n} achado(s) não puderam ser verificados com os dados da distribuição (listados à parte, não contam acima)
+counts.informational =   {n} aviso(s), como pacote sem manutenção: não é falha e não conta
 fix.fixed_in =   Corrigido em: {version}  ({hint})
 hint.rebuild = recompile ou troque o programa por um com a dependência corrigida
 footer.unresolved = não resolvido
@@ -21,6 +22,7 @@ finding.ransomware = , ransomware
 finding.accepted = ACEITO ({reason})
 detail.affected =   Afetados:
 detail.unverified =   Não verificados (sem declaração da distribuição):
+detail.informational =   Avisos (sem falha, não contam):
 pending.none = nenhuma atualização pendente fecha um achado afetado
 pending.none_partial = nenhuma atualização pendente fecha um achado afetado entre os pacotes verificados
 pending.summary = {updates} atualização(ões) fecham {closed} achado(s), {kev} no KEV
@@ -59,6 +61,7 @@ explain.line =       por quê: {text}
 explain.affected_fix = {package} {installed} é mais antigo que {fixed}, a versão que corrige este CVE nos dados da distribuição. Instalar {fixed} ou mais novo resolve.
 explain.affected_no_fix = Os dados listam {package} {installed} como afetado e não indicam versão corrigida: nenhuma atualização o resolve ainda.
 explain.unverified = Os dados da distribuição não têm declaração para {package} {installed}, ou as versões não podem ser comparadas; por isso aparece à parte e não conta como violação.
+explain.informational = É um aviso sobre {package} {installed}, como não ter mais manutenção. Não descreve uma falha e não conta.
 explain.patched = Os dados da distribuição dizem que {package} {installed} já corrige este CVE.
 explain.not_affected = {package} não é afetado: {why}.
 explain.heuristic = O pacote foi identificado por uma linha de versão no arquivo, que a distribuição pode ter corrigido sem mudar: trate a correspondência como uma pista.

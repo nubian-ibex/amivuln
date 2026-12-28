@@ -157,6 +157,13 @@ fn write_counts(out: &mut dyn Write, opts: RenderOptions, s: &Summary) -> io::Re
             tr_args("counts.unverified", &[("n", &s.unverified)])
         )?;
     }
+    if s.informational > 0 {
+        writeln!(
+            out,
+            "{}",
+            tr_args("counts.informational", &[("n", &s.informational)])
+        )?;
+    }
     Ok(())
 }
 
@@ -404,6 +411,17 @@ pub fn render_detail(r: &RunReport, opts: RenderOptions, out: &mut dyn Write) ->
         if !unverified.is_empty() {
             writeln!(out, "{}", tr("detail.unverified"))?;
             for f in unverified {
+                write_finding(out, opts, t, f, r.suppressed.get(&f.id))?;
+            }
+        }
+        let notices: Vec<&Finding> = t
+            .findings
+            .iter()
+            .filter(|f| f.verdict == Verdict::Informational)
+            .collect();
+        if !notices.is_empty() {
+            writeln!(out, "{}", tr("detail.informational"))?;
+            for f in notices {
                 write_finding(out, opts, t, f, r.suppressed.get(&f.id))?;
             }
         }

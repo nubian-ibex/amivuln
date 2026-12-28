@@ -55,6 +55,12 @@ fn meaning(verdict: &Verdict) -> Meaning {
             text: why.clone(),
             update: false,
         },
+        Verdict::Informational => Meaning {
+            cyclonedx: "in_triage",
+            openvex: "under_investigation",
+            text: "A notice about the package that states no flaw".to_owned(),
+            update: false,
+        },
         Verdict::Unverified => Meaning {
             cyclonedx: "in_triage",
             openvex: "under_investigation",

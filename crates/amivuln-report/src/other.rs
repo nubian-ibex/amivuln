@@ -168,6 +168,7 @@ pub fn render_csv(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
                 Verdict::Unverified => ("unverified", None),
                 Verdict::Patched => ("patched", None),
                 Verdict::NotAffected(_) => ("not_affected", None),
+                Verdict::Informational => ("informational", None),
             };
             let epss = f
                 .epss
@@ -251,6 +252,7 @@ pub fn render_markdown(r: &RunReport, out: &mut dyn Write) -> io::Result<()> {
                 Verdict::Unverified => ("unverified", None),
                 Verdict::Patched => ("patched", None),
                 Verdict::NotAffected(_) => ("not_affected", None),
+                Verdict::Informational => ("informational", None),
             };
             writeln!(
                 out,

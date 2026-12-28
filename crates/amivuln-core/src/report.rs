@@ -40,6 +40,8 @@ pub struct Summary {
     pub epss_max: Option<f64>,
     /// Findings the distribution could not confirm.
     pub unverified: usize,
+    /// Notices that state no flaw.
+    pub informational: usize,
 }
 
 impl Summary {
@@ -68,6 +70,7 @@ impl Summary {
                     }
                 }
                 Verdict::Unverified => s.unverified += 1,
+                Verdict::Informational => s.informational += 1,
                 Verdict::Patched | Verdict::NotAffected(_) => {}
             }
         }
@@ -278,7 +281,7 @@ impl Policy {
             .filter(|f| match f.verdict {
                 Verdict::Affected { .. } => true,
                 Verdict::Unverified => self.strict,
-                Verdict::Patched | Verdict::NotAffected(_) => false,
+                Verdict::Patched | Verdict::NotAffected(_) | Verdict::Informational => false,
             })
             .filter(|f| !self.violated_by(std::slice::from_ref(*f)))
             .count()
@@ -291,7 +294,7 @@ impl Policy {
             let counts = match f.verdict {
                 Verdict::Affected { .. } => true,
                 Verdict::Unverified => self.strict,
-                Verdict::Patched | Verdict::NotAffected(_) => false,
+                Verdict::Patched | Verdict::NotAffected(_) | Verdict::Informational => false,
             };
             if !counts {
                 return false;

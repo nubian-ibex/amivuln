@@ -336,6 +336,12 @@
           "items": {
             "$ref": "#/$defs/finding"
           }
+        },
+        "informational": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
         }
       }
     },
@@ -369,6 +375,7 @@
               "enum": [
                 "affected",
                 "unknown",
+                "informational",
                 "fixed",
                 "not_affected"
               ]

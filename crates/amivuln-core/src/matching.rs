@@ -50,6 +50,9 @@ pub enum Verdict {
     NotAffected(String),
     /// No distro statement, or versions not comparable: reported separately.
     Unverified,
+    /// A notice about the package that states no flaw, such as an
+    /// unmaintained crate: listed, never counted.
+    Informational,
 }
 
 /// Classifies one CVE for the installed version.

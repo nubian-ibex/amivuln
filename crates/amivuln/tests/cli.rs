@@ -2923,7 +2923,7 @@ async fn unowned_binaries_are_judged_by_their_embedded_go_and_rust_dependencies(
         osv_batch("\"time\"", Some("RUSTSEC-2020-0071")),
         osv_batch("\"serde\"", None),
         osv_batch("\"stdlib\"", None),
-        osv_batch("\"libc\"", None),
+        osv_batch("\"libc\"", Some("RUSTSEC-2026-0543")),
     ] {
         Mock::given(method("POST"))
             .and(path("/osv/v1/querybatch"))
@@ -2942,6 +2942,10 @@ async fn unowned_binaries_are_judged_by_their_embedded_go_and_rust_dependencies(
         (
             "RUSTSEC-2020-0071",
             include_str!("../../../tests/fixtures/http/osv/2026-11-10-lang/RUSTSEC-2020-0071.json"),
+        ),
+        (
+            "RUSTSEC-2026-0543",
+            r#"{"id":"RUSTSEC-2026-0543","summary":"libc is unmaintained","affected":[{"package":{"ecosystem":"crates.io","name":"libc"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"}]}],"database_specific":{"informational":"unmaintained"}}]}"#,
         ),
     ] {
         Mock::given(method("GET"))
@@ -3019,6 +3023,20 @@ async fn unowned_binaries_are_judged_by_their_embedded_go_and_rust_dependencies(
         assert_eq!(finding["id"], cve);
         assert_eq!(finding["distro_status"]["fixed_in"], fixed);
         assert_eq!(finding["severity"], severity);
+        if file == "rust-app.bin" {
+            let libc = v["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["package"]["name"] == "libc")
+                .unwrap();
+            assert_eq!(libc["findings"], serde_json::json!([]), "{libc}");
+            assert_eq!(libc["informational"][0]["id"], "RUSTSEC-2026-0543");
+            assert_eq!(
+                libc["informational"][0]["distro_status"]["state"],
+                "informational"
+            );
+        }
         // The other module in the file has no advisory and no finding.
         assert!(
             v["targets"]

@@ -23,6 +23,7 @@ fn rank(v: &Verdict) -> u8 {
         Verdict::Affected { .. } => 3,
         Verdict::Unverified => 2,
         Verdict::NotAffected(_) | Verdict::Patched => 1,
+        Verdict::Informational => 0,
     }
 }
 
@@ -827,13 +828,17 @@ fn osv_language_assessment(
             .filter(|fix| fix > installed)
             .min()
             .map(Version::Semver);
-        let mut verdict = Verdict::Affected { fixed_in };
+        let mut verdict = if osv.is_informational(&cve) {
+            Verdict::Informational
+        } else {
+            Verdict::Affected { fixed_in }
+        };
         apply_vex(&mut verdict, vex, &cve);
         let severity = osv_severity(osv.severity_for(&cve, &pkg.name));
-        if matches!(verdict, Verdict::Affected { .. } | Verdict::Unverified) {
-            out.findings.push(Finding::new(cve, severity, verdict));
-        } else {
+        if matches!(verdict, Verdict::Patched | Verdict::NotAffected(_)) {
             out.resolved.push(Finding::new(cve, severity, verdict));
+        } else {
+            out.findings.push(Finding::new(cve, severity, verdict));
         }
     }
     sort_findings(&mut out.findings);
@@ -2214,6 +2219,7 @@ mod tests {
             severity: Some("IMPORTANT".into()),
             package_severity: Vec::new(),
             severity_from_cvss4: false,
+            informational: false,
         };
         OsvData::from_entries(vec![
             entry(
@@ -2258,6 +2264,7 @@ mod tests {
             severity: None,
             package_severity: Vec::new(),
             severity_from_cvss4: false,
+            informational: false,
         }]);
         let found = osv_findings(&rhel_pkg("glibc", "2.36-9"), &osv, &[]);
         assert_eq!(found.len(), 1);

@@ -98,6 +98,9 @@ struct JsonTarget<'a> {
     summary: JsonSummary,
     findings: Vec<JsonFinding<'a>>,
     unverified: Vec<JsonFinding<'a>>,
+    /// Notices that state no flaw; absent when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    informational: Vec<JsonFinding<'a>>,
 }
 
 #[derive(Serialize)]
@@ -239,6 +242,7 @@ fn finding(f: &Finding) -> JsonFinding<'_> {
     let (state, fixed_in) = match &f.verdict {
         Verdict::Affected { fixed_in } => ("affected", fixed_in.as_ref().map(ToString::to_string)),
         Verdict::Unverified => ("unknown", None),
+        Verdict::Informational => ("informational", None),
         Verdict::Patched => ("fixed", None),
         Verdict::NotAffected(why) => ("not_affected", Some(why.clone())),
     };
@@ -293,9 +297,12 @@ pub(crate) fn provenance_name(p: amivuln_core::Provenance) -> &'static str {
 
 fn target(t: &TargetReport) -> JsonTarget<'_> {
     let sum = Summary::of(&t.findings);
-    let (unverified, findings): (Vec<&Finding>, Vec<&Finding>) = t
+    let (informational, findings): (Vec<&Finding>, Vec<&Finding>) = t
         .findings
         .iter()
+        .partition(|f| f.verdict == Verdict::Informational);
+    let (unverified, findings): (Vec<&Finding>, Vec<&Finding>) = findings
+        .into_iter()
         .partition(|f| f.verdict == Verdict::Unverified);
     JsonTarget {
         input: &t.input,
@@ -320,6 +327,7 @@ fn target(t: &TargetReport) -> JsonTarget<'_> {
         },
         findings: findings.into_iter().map(finding).collect(),
         unverified: unverified.into_iter().map(finding).collect(),
+        informational: informational.into_iter().map(finding).collect(),
     }
 }
 
