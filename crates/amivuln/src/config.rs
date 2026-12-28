@@ -171,6 +171,9 @@ pub struct Sources {
     /// source package name, its `secdb`, and OSV by upstream version. A
     /// `url` serves both Alpine paths.
     pub alpine_unfixed: SourceCfg,
+    /// The CVE records (cveawg.mitre.org), read for the findings a rebase
+    /// brought into a RHEL-family package (ADR-0046). Only CVE ids are sent.
+    pub upstream_range: SourceCfg,
     /// Red Hat's OVAL file with the CVEs it has not fixed (RHEL 8 and 9 and
     /// their rebuilds),
     /// 11 MB read once per cache refresh. Nothing about the host is sent.
@@ -247,6 +250,18 @@ pub struct SourceCfg {
     pub fallback: Vec<String>,
     /// A file holding the API key of the service (only the NVD uses one).
     pub api_key_file: Option<String>,
+}
+
+/// A source that is asked by default and whose failure leaves the result
+/// complete.
+const fn optional_source() -> SourceCfg {
+    SourceCfg {
+        enabled: true,
+        required: false,
+        url: None,
+        fallback: Vec::new(),
+        api_key_file: None,
+    }
 }
 
 impl Default for Config {
@@ -326,6 +341,8 @@ impl Default for Config {
                     fallback: Vec::new(),
                     api_key_file: None,
                 },
+                // Optional: without it those findings stay affected.
+                upstream_range: optional_source(),
                 // Optional: OSV already gives the CVEs that have a fix.
                 rhel_unpatched: SourceCfg {
                     enabled: true,
@@ -523,6 +540,7 @@ impl Config {
             &mut s.nvd,
             &mut s.rhel_unpatched,
             &mut s.alpine_unfixed,
+            &mut s.upstream_range,
             &mut s.rocky_modules,
             &mut s.alma_modules,
             &mut s.rocky_errata,
@@ -770,6 +788,13 @@ enabled = true
 required = true
 # url = \"https://security.alpinelinux.org\"
 
+# What the CVE's own record says of an upstream version, asked for the
+# findings of a rebased RHEL-family package.
+[sources.upstream_range]
+enabled = true
+required = false
+# url = \"https://cveawg.mitre.org\"
+
 # CVEs Red Hat has not fixed (RHEL, Rocky Linux and AlmaLinux 8 and 9; OSV
 # lists fixed ones; Red Hat publishes no such file for 10). One
 # 11 MB download, read again only when the cache expires. Nothing about the
@@ -857,6 +882,7 @@ fn check_sources(cfg: &Config) -> Result<(), ConfigError> {
         (&"osv", &cfg.sources.osv),
         (&"rhel_unpatched", &cfg.sources.rhel_unpatched),
         (&"alpine_unfixed", &cfg.sources.alpine_unfixed),
+        (&"upstream_range", &cfg.sources.upstream_range),
         (&"rocky_modules", &cfg.sources.rocky_modules),
         (&"alma_modules", &cfg.sources.alma_modules),
         (&"rocky_errata", &cfg.sources.rocky_errata),

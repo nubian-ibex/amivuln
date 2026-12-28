@@ -35,8 +35,11 @@ pub enum SourceId {
     AlmaErrata,
     /// Rocky Linux's updateinfo, for the fixes OSV leaves out.
     RockyErrata,
-    /// Alpine's unfixed CVEs, which no source lists: always reported skipped.
+    /// The CVEs Alpine has not fixed (ADR-0045).
     AlpineUnfixed,
+    /// The upstream versions a CVE record states, read for the findings a
+    /// rebase brought into a RHEL-family package (ADR-0046).
+    UpstreamRange,
 }
 
 impl SourceId {
@@ -59,6 +62,7 @@ impl SourceId {
             Self::AlmaErrata => "alma-errata",
             Self::RockyErrata => "rocky-errata",
             Self::AlpineUnfixed => "alpine-unfixed",
+            Self::UpstreamRange => "upstream-range",
         }
     }
 }

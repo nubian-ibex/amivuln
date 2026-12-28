@@ -11,6 +11,7 @@
 pub mod alpine;
 pub mod apollo;
 pub mod arch;
+pub mod cna;
 mod cvss;
 pub mod epss;
 pub mod fedora;
@@ -29,7 +30,8 @@ pub mod rocky;
 
 /// True for identifiers shaped like `CVE-YYYY-NNNN...`. Identifiers from the
 /// network that do not match are dropped rather than shown to the user.
-pub(crate) fn is_cve_id(s: &str) -> bool {
+#[must_use]
+pub fn is_cve_id(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("CVE-") else {
         return false;
     };

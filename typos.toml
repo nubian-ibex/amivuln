@@ -15,3 +15,6 @@ gosts = "gosts"
 [default.extend-words]
 # The Portuguese word for "error", asserted by the locale test.
 erro = "erro"
+# The CVE Numbering Authority, as CVE records name it.
+cna = "cna"
+CNA = "CNA"

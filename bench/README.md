@@ -661,3 +661,31 @@ on Rocky Linux 9.3. Grype's and Trivy's first runs, which download their
 databases, were not measured.
 
 Go and Rust programs were not rerun.
+
+### RHEL's OpenSSL rebase again, after ADR-0046
+
+The same Rocky Linux and AlmaLinux images and truth, with amivuln built from
+the change that makes unverified a finding whose fix is in a newer upstream
+version and whose CVE record says the installed one is not affected. Only the
+two OpenSSL targets changed:
+
+| Target (positives) | before | after | Grype |
+| --- | --- | --- | --- |
+| Rocky OpenSSL (55) | 53/34/2 | 53/2/2 | 53/34/2 |
+| AlmaLinux OpenSSL (3) | 2/73/1 | 2/8/1 | 2/73/1 |
+
+Over the eighteen targets amivuln goes to 613/59/82 (raw: 686/59/147), against
+567/154/128 for Grype, and without Fedora to 525/58/18 against 525/154/18. No
+true positive moved.
+
+**This gain is partly by construction.** The truth calls a CVE not affecting
+when upstream's range excludes the version, and the change reads upstream's
+range, from the CVE record the same project wrote. It shows the rule does what
+it says without losing a positive, not that upstream is right. Red Hat's data
+disagrees, which is why the findings stay visible as unverified.
+
+A first version that read the tag lists of OSV's records was rejected: they
+leave out 3.0.x for several OpenSSL CVEs, and nine real ones moved.
+
+On the whole images, 32 CVEs of Rocky Linux 9.3 and 65 of AlmaLinux 9.5 are
+now only unverified.
