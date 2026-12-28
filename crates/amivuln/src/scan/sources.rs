@@ -7,8 +7,8 @@ use super::unpatched::merge_reports;
 use super::{
     ArchTracker, Config, DistroData, Duration, Ecosystem, EpssScores, FetchCtx, FetchError,
     Fetcher, HttpError, Kev, MAX_OSV_ADVISORIES, PackageRef, SourceId, SourceReport, SourceStatus,
-    Updateinfo, cpu_arch, describe, fetch_cached_body, host_source_id, load_host_distro, load_osv,
-    report_of, updateinfo_location, worse,
+    Updateinfo, changelog_location, cpu_arch, describe, fetch_cached_body, host_source_id,
+    load_host_distro, load_osv, report_of, updateinfo_location, worse,
 };
 use amivuln_sources::redact;
 
@@ -120,6 +120,76 @@ pub(super) async fn load_distro(
             }
         }
     }
+}
+
+/// Adds to Fedora's data the fixes of the updates that `updateinfo` no longer
+/// lists, from the changelogs of the same repository (ADR-0044), with the
+/// declared mirrors tried in order. `None` for any other data.
+pub(super) async fn load_fedora_changelog(
+    f: &Fetcher<'_>,
+    cfg: &Config,
+    eco: Ecosystem,
+    data: Option<&mut DistroData>,
+    resolved: &[(String, PackageRef)],
+) -> Option<SourceReport> {
+    let (Ecosystem::Fedora(release), Some(DistroData::Fedora(info))) = (eco, data) else {
+        return None;
+    };
+    let wanted: std::collections::BTreeSet<&str> = resolved
+        .iter()
+        .flat_map(|(_, p)| [Some(p.name.as_str()), p.source_name.as_deref()])
+        .flatten()
+        .collect();
+    let primary = cfg.sources.distro.url.as_deref().unwrap_or(FEDORA_UPDATES);
+    let mirrors = cfg.sources.distro.fallback.iter().map(String::as_str);
+    let mut why = String::new();
+    for base in core::iter::once(primary).chain(mirrors) {
+        let repo = format!(
+            "{}/{release}/Everything/{}",
+            base.trim_end_matches('/'),
+            cpu_arch()
+        );
+        match changelog_from(f, &repo, info, &wanted).await {
+            Ok((status, age)) => {
+                return Some(report_of(
+                    SourceId::FedoraChangelog,
+                    cfg.sources.distro.required,
+                    status,
+                    age,
+                ));
+            }
+            Err(e) => why = e,
+        }
+    }
+    Some(report_of(
+        SourceId::FedoraChangelog,
+        cfg.sources.distro.required,
+        SourceStatus::Failed(why),
+        Duration::ZERO,
+    ))
+}
+
+async fn changelog_from(
+    f: &Fetcher<'_>,
+    repo: &str,
+    info: &mut Updateinfo,
+    wanted: &std::collections::BTreeSet<&str>,
+) -> Result<(SourceStatus, Duration), String> {
+    let repomd = f
+        .get(&format!("{repo}/repodata/repomd.xml"))
+        .await
+        .map_err(|e| describe(&e))?;
+    let location = changelog_location(&repomd.body).map_err(|e| e.to_string())?;
+    let blob = f
+        .get(&format!("{repo}/{}", location.href))
+        .await
+        .map_err(|e| describe(&e))?;
+    if !location.verify(&blob.body) {
+        return Err("other.xml does not match the checksum in repomd.xml".into());
+    }
+    info.add_changelog_zst(&blob.body, wanted)
+        .map_err(|e| e.to_string())?;
+    Ok((worse(repomd.status, blob.status), repomd.age.max(blob.age)))
 }
 
 /// Seconds between NVD requests: its limit is 5 per 30 s without a key and 50
@@ -617,7 +687,9 @@ pub(super) async fn load_foreign(
             let (data, report) = load_distro(fetcher, eco, &attempt, &group).await;
             (data, Some(report))
         };
-        if let Some(report) = report {
+        let mut data = data;
+        let changelog = load_fedora_changelog(fetcher, cfg, eco, data.as_mut(), &group).await;
+        for report in report.into_iter().chain(changelog) {
             match sources.iter_mut().find(|s| s.source == report.source) {
                 Some(earlier) => *earlier = merge_reports(earlier.clone(), report),
                 None => sources.push(report),

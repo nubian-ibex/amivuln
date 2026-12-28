@@ -1,6 +1,7 @@
 # Data sources
 
 - **Arch Security Tracker**: CVE status and fixed version on Arch (`https://security.archlinux.org/issues/all.json`)
+- **Fedora changelogs**: the CVEs earlier updates fixed, from `other.xml` of the same repository
 - **Fedora `updateinfo`**: security updates and the CVEs they fix on Fedora (`https://dl.fedoraproject.org/pub/fedora/linux/updates/<release>/Everything/<arch>/repodata/`)
 - **OSV**: Debian, Ubuntu, Alpine, openSUSE, Red Hat Enterprise Linux, Rocky Linux, `AlmaLinux`, Go modules and `crates.io` (`https://api.osv.dev/v1/querybatch`, one advisory document per id, and on Ubuntu one per CVE that no advisory rates). Advisories that also exist in the distro trackers carry the same meaning; for Go and crates exact versions are what decide.
 - **CISA KEV**: actively exploited CVEs (`https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json`)
@@ -18,12 +19,6 @@ these two, the distribution's own data is the source of truth.
 
 ## Fedora specifics
 
-**Known gap:** the `updateinfo` of the updates repository lists only the last
-update of each package, so CVEs fixed by an earlier one are not reported
-(`bench/README.md`, 2026-12-28). A Fedora result is a lower bound and says so
-(source `bodhi`, `skipped`). Update the system, or check Bodhi, before reading
-it as clean.
-
 `updateinfo` states which CVEs an update fixed. amivuln reports a CVE as
 affecting an installed package when Fedora has published a fix in a newer
 version. Only CVE ids that open a bugzilla bug title are trusted; ids that
@@ -31,6 +26,12 @@ appear only in free-text descriptions are ignored, because "regression from
 the fix for CVE-X" would otherwise mark CVE-X as fixed. A security update that
 names no CVE is reported under its update id. A CVE without a published fix is
 not visible in this data.
+
+`updateinfo` lists only the last update of each package, so the fixes of the
+ones it replaced are read from the `%changelog` of the same repository (source
+`fedora-changelog`, ADR-0044). Those findings have no severity unless an update
+rates the same CVE. A changelog keeps few entries and a rebase may name no CVE,
+so a Fedora result is a lower bound and says so (source `bodhi`, `skipped`).
 
 ## Red Hat Enterprise Linux
 

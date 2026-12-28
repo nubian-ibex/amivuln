@@ -562,3 +562,17 @@ its Rust parser looks for a plain JSON marker where cargo-auditable writes
 zlib-compressed JSON. The tests passed on fixtures with the same wrong layouts.
 `pkg:golang` and `pkg:cargo` purls are refused too.
 
+### Fedora again, after ADR-0044
+
+Same versions and truth, with the changelogs of the updates repository read:
+
+| Target | positives | before | after | outside the truth |
+| --- | --- | --- | --- | --- |
+| curl | 74 | 3 | 40 | 0 |
+| OpenSSL | 60 | 0 | 30 | 2 |
+| glibc | 33 | 0 | 21 | 0 |
+
+Of the two outside the truth for OpenSSL, one is a CVE the truth marks as not
+in the build and one the truth does not list. A query takes about 1 s from the
+cache.
+

@@ -155,6 +155,7 @@
           "enum": [
             "arch-tracker",
             "fedora-updateinfo",
+            "fedora-changelog",
             "bodhi",
             "osv",
             "kev",

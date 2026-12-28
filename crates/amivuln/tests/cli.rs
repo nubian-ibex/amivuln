@@ -39,9 +39,14 @@ fn sha256_hex(data: &[u8]) -> String {
         })
 }
 
+/// An `other.xml` without packages, so the changelogs add nothing.
+const OTHER_ZST: &[u8] =
+    include_bytes!("../../../tests/fixtures/http/fedora-other/2026-12-28/empty.xml.zst");
+
 fn repomd_with(sum: &str, name: &str) -> String {
     format!(
-        r#"<repomd><data type="updateinfo"><checksum type="sha256">{sum}</checksum><location href="repodata/{name}"/></data></repomd>"#
+        r#"<repomd><data type="updateinfo"><checksum type="sha256">{sum}</checksum><location href="repodata/{name}"/></data><data type="other"><checksum type="sha256">{other}</checksum><location href="repodata/x-other.xml.zst"/></data></repomd>"#,
+        other = sha256_hex(OTHER_ZST)
     )
 }
 
@@ -58,6 +63,13 @@ fn repomd() -> String {
 }
 
 async fn mount_fedora(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/updates/99/Everything/[^/]+/repodata/x-other\.xml\.zst$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(OTHER_ZST))
+        .mount(server)
+        .await;
     let name = fixture_name();
     Mock::given(method("GET"))
         .and(path_regex(
@@ -5429,5 +5441,59 @@ async fn an_alpine_result_says_it_is_a_lower_bound() {
                 "{v}"
             );
         }
+    }
+}
+
+/// `updateinfo` lists the last update of a package only: the fixes of the
+/// replaced ones come from the changelogs, and without them the result is not
+/// complete (ADR-0044).
+#[tokio::test(flavor = "multi_thread")]
+async fn fedora_fixes_of_replaced_updates_come_from_the_changelog() {
+    let other: &[u8] =
+        include_bytes!("../../../tests/fixtures/http/fedora-other/2026-12-28/other.xml.zst");
+    for served in [true, false] {
+        let server = MockServer::start().await;
+        let sum = sha256_hex(other);
+        Mock::given(path_regex(r"repodata/repomd\.xml$"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(repomd().replace(&sha256_hex(OTHER_ZST), &sum)),
+            )
+            .mount(&server)
+            .await;
+        if served {
+            Mock::given(path_regex(r"x-other\.xml\.zst$"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(other))
+                .mount(&server)
+                .await;
+        }
+        mount_fedora(&server).await;
+        mount_enrichment(&server).await;
+        let sb = Sandbox::new(&server.uri(), "/updates");
+        let out = run(
+            sb.cmd(),
+            vec![
+                "curl@0:8.18.0-4.fc44",
+                "--distro",
+                "fedora:99",
+                "-f",
+                "json",
+            ],
+        )
+        .await;
+        let v = json(&out);
+        let status = v["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "fedora-changelog")
+            .unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(v.to_string().contains("CVE-2026-8924"), served, "{v}");
+        assert_eq!(status, if served { "ok" } else { "failed" }, "{v}");
+        assert_eq!(v["complete"], served, "{v}");
+        assert_eq!(out.status.code(), Some(if served { 0 } else { 2 }), "{v}");
     }
 }

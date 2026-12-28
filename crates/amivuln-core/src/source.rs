@@ -11,6 +11,8 @@ pub enum SourceId {
     ArchTracker,
     /// Fedora repository `updateinfo` metadata.
     FedoraUpdateinfo,
+    /// The `%changelog` of the Fedora updates repository.
+    FedoraChangelog,
     /// OSV.dev (Debian, Ubuntu and later the RHEL family).
     Osv,
     /// Fedora Bodhi.
@@ -44,6 +46,7 @@ impl SourceId {
         match self {
             Self::ArchTracker => "arch-tracker",
             Self::FedoraUpdateinfo => "fedora-updateinfo",
+            Self::FedoraChangelog => "fedora-changelog",
             Self::Osv => "osv",
             Self::Bodhi => "bodhi",
             Self::Kev => "kev",

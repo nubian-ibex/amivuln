@@ -167,11 +167,13 @@ Most of the misses that remain are the Alpine CVEs with no released fix.
 
 ## Fedora, Go and Rust
 
-A run on 2026-12-28 found two severe defects, both still open.
+A run on 2026-12-28 found two severe defects. The first is fixed.
 
 - **Fedora:** the `updateinfo` amivuln reads lists only the last update of
   each package. On a Fedora 44 image taken back to the release's versions of
   curl, it reported 3 of 74 CVEs (Grype: 40) and called the result complete.
+  Reading the changelogs too (ADR-0044): curl 40 of 74, OpenSSL 30 of 60,
+  glibc 21 of 33, and the result says it is a lower bound.
 - **Go and Rust programs:** the modules and crates of a binary are not read.
   amivuln answers `unresolved`.
 
