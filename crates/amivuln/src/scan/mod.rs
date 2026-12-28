@@ -22,7 +22,7 @@ use amivuln_resolve::{
 };
 use amivuln_sources::arch::ArchTracker;
 use amivuln_sources::epss::EpssScores;
-use amivuln_sources::fedora::{Updateinfo, updateinfo_location};
+use amivuln_sources::fedora::{Updateinfo, changelog_location, updateinfo_location};
 use amivuln_sources::fetch::{FetchCtx, FetchError, Fetched, fetch_cached_body};
 use amivuln_sources::http::{HttpClient, HttpConfig, HttpError, same_origin};
 use amivuln_sources::kev::Kev;
@@ -51,8 +51,8 @@ pub(crate) use inputs::{mark_running_kernel, resolve_scope};
 use osv::{MAX_OSV_ADVISORIES, load_osv};
 pub(crate) use resolve::{expand_targets, owners, resolve_all, running_services};
 use sources::{
-    NVD_URL, flag_unjudged_kernels, load_and_map_nvd, load_distro, load_enrichment, load_foreign,
-    load_mitigations,
+    NVD_URL, flag_unjudged_kernels, load_and_map_nvd, load_distro, load_enrichment,
+    load_fedora_changelog, load_foreign, load_mitigations,
 };
 
 /// What a scan produced.
@@ -450,14 +450,14 @@ fn alpine_lower_bound(reports: &[TargetReport]) -> Option<SourceReport> {
     })
 }
 
-/// Fedora's `updateinfo` lists only the last update of each package, so a CVE
-/// fixed by a replaced update is not seen: said, like Alpine's gap.
+/// Fedora's repository names the CVEs of each package's last update and last
+/// changelog entries only (ADR-0044): said, like Alpine's gap.
 fn fedora_lower_bound(reports: &[TargetReport]) -> Option<SourceReport> {
     let fedora = reports
         .iter()
         .any(|t| matches!(t.package.ecosystem, Ecosystem::Fedora(_)));
     fedora.then(|| {
-        let why = "Fedora's updateinfo lists only the last update of each package, so a CVE fixed by an earlier one is not seen: the result is a lower bound";
+        let why = "Fedora's data names the CVEs of each package's last update and last changelog entries only, and Bodhi is not read: the result is a lower bound";
         report_of(
             SourceId::Bodhi,
             false,
@@ -542,8 +542,9 @@ async fn gather(
         };
     }
     let (distro_resolved, lang_resolved, separate_lang) = split_language(eco, resolved);
-    let (data, rep) = load_host_distro(fetcher, cfg, eco, &distro_resolved).await;
+    let (mut data, rep) = load_host_distro(fetcher, cfg, eco, &distro_resolved).await;
     sources.extend(rep);
+    sources.extend(load_fedora_changelog(fetcher, cfg, eco, data.as_mut(), &distro_resolved).await);
     // Packages of a Fedora or Arch image the host's data cannot judge use
     // their own distribution's data, one pass per distribution.
     let (other_resolved, lang_resolved): (Vec<_>, Vec<_>) = lang_resolved
@@ -1327,16 +1328,27 @@ mod tests {
         let blob: &[u8] = include_bytes!(
             "../../../../tests/fixtures/http/fedora-updateinfo/2026-11-07/updateinfo.xml.zst"
         );
-        let sum = Sha256::digest(blob)
-            .iter()
-            .fold(String::new(), |mut hex, b| {
-                let _ = write!(hex, "{b:02x}");
-                hex
-            });
+        let other: &[u8] =
+            include_bytes!("../../../../tests/fixtures/http/fedora-other/2026-12-28/empty.xml.zst");
+        let hex = |data: &[u8]| {
+            Sha256::digest(data)
+                .iter()
+                .fold(String::new(), |mut hex, b| {
+                    let _ = write!(hex, "{b:02x}");
+                    hex
+                })
+        };
+        let (sum, other_sum) = (hex(blob), hex(other));
         let server = MockServer::start().await;
+        Mock::given(path_regex(
+            "^/43/Everything/[^/]+/repodata/x-other\\.xml\\.zst$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(other))
+        .mount(&server)
+        .await;
         Mock::given(path_regex("^/43/Everything/[^/]+/repodata/repomd\\.xml$"))
             .respond_with(ResponseTemplate::new(200).set_body_string(format!(
-                r#"<repomd><data type="updateinfo"><checksum type="sha256">{sum}</checksum><location href="repodata/x-updateinfo.xml.zst"/></data></repomd>"#
+                r#"<repomd><data type="updateinfo"><checksum type="sha256">{sum}</checksum><location href="repodata/x-updateinfo.xml.zst"/></data><data type="other"><checksum type="sha256">{other_sum}</checksum><location href="repodata/x-other.xml.zst"/></data></repomd>"#
             )))
             .mount(&server)
             .await;
@@ -1406,6 +1418,7 @@ mod tests {
             statuses,
             [
                 (SourceId::FedoraUpdateinfo, "ok", true),
+                (SourceId::FedoraChangelog, "ok", true),
                 (SourceId::Bodhi, "skipped", false),
             ],
             "{statuses:?}"

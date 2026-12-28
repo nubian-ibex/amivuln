@@ -9,10 +9,14 @@
 //! description (for example "regression from the fix for CVE-...") are
 //! ignored, because treating them as fixed would hide a vulnerability.
 //!
+//! `updateinfo` lists only the last update of each package, so the fixes of
+//! the ones it replaced are read from the `%changelog` of the same repository
+//! (`other.xml`, ADR-0044), which dates each CVE with the version that names it.
+//!
 //! An update that closes a CVE bug states "this CVE is fixed at EVR X". A CVE
 //! with no entry here says nothing: callers must treat it as unverified.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
 use crate::is_cve_id;
@@ -66,6 +70,20 @@ impl UpdateinfoLocation {
 /// Fails when `repomd.xml` is malformed, lists no `updateinfo`, or lists one
 /// in an unsupported or suspicious form.
 pub fn updateinfo_location(repomd: &[u8]) -> Result<UpdateinfoLocation, UpdateinfoError> {
+    location(repomd, "updateinfo")
+}
+
+/// Finds `other.xml`, the changelogs, in `repomd.xml`, like
+/// [`updateinfo_location`].
+///
+/// # Errors
+///
+/// As [`updateinfo_location`].
+pub fn changelog_location(repomd: &[u8]) -> Result<UpdateinfoLocation, UpdateinfoError> {
+    location(repomd, "other")
+}
+
+fn location(repomd: &[u8], kind: &str) -> Result<UpdateinfoLocation, UpdateinfoError> {
     if repomd.len() > 4 * 1024 * 1024 {
         return Err(UpdateinfoError::TooLarge);
     }
@@ -79,7 +97,7 @@ pub fn updateinfo_location(repomd: &[u8]) -> Result<UpdateinfoLocation, Updatein
             .map_err(|e| UpdateinfoError::Xml(e.to_string()))?;
         match event {
             Event::Start(e) if e.name().as_ref() == "data" => {
-                in_updateinfo = attr(&e, "type").as_deref() == Some("updateinfo");
+                in_updateinfo = attr(&e, "type").as_deref() == Some(kind);
             }
             Event::End(e) if e.name().as_ref() == "data" => in_updateinfo = false,
             Event::Start(e) if in_updateinfo && e.name().as_ref() == "checksum" => {
@@ -107,17 +125,18 @@ pub fn updateinfo_location(repomd: &[u8]) -> Result<UpdateinfoLocation, Updatein
             _ => {}
         }
     }
-    let href = href.ok_or_else(|| UpdateinfoError::Xml("repomd.xml lists no updateinfo".into()))?;
-    let href = validate_location(&href)?;
+    let href = href.ok_or_else(|| UpdateinfoError::Xml(format!("repomd.xml lists no {kind}")))?;
+    let href = validate_location(&href, kind)?;
     let sha256 = sha256
         .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| UpdateinfoError::Xml("repomd.xml gives no sha256 for updateinfo".into()))?;
+        .ok_or_else(|| UpdateinfoError::Xml(format!("repomd.xml gives no sha256 for {kind}")))?;
     Ok(UpdateinfoLocation { href, sha256 })
 }
 
-fn validate_location(href: &str) -> Result<String, UpdateinfoError> {
+fn validate_location(href: &str, kind: &str) -> Result<String, UpdateinfoError> {
+    let suffix = format!("-{kind}.xml.zst");
     let ok = href.strip_prefix("repodata/").is_some_and(|f| {
-        f.ends_with("-updateinfo.xml.zst")
+        f.ends_with(&suffix)
             && f.len() <= 160
             && f.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
@@ -127,7 +146,7 @@ fn validate_location(href: &str) -> Result<String, UpdateinfoError> {
         Ok(href.to_owned())
     } else {
         Err(UpdateinfoError::Xml(format!(
-            "unsupported updateinfo location {:?} (only repodata/*-updateinfo.xml.zst is supported)",
+            "unsupported {kind} location {:?} (only repodata/*{suffix} is supported)",
             href.chars().take(80).collect::<String>()
         )))
     }
@@ -176,6 +195,53 @@ fn leading_cves(title: &str) -> Vec<String> {
         .take_while(|t| is_cve_id(t))
         .map(str::to_owned)
         .collect()
+}
+
+/// The version at the end of a changelog header: `Name <mail> - 1:2.3-4`.
+fn entry_version(author: &str) -> Option<&str> {
+    let v = author
+        .split_whitespace()
+        .next_back()?
+        .trim_start_matches('-');
+    let ok = v.starts_with(|c: char| c.is_ascii_digit())
+        && v.contains('-')
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_+~^:".contains(&b));
+    ok.then_some(v)
+}
+
+/// False for a changelog line that names a CVE without saying it is fixed.
+fn claims_fix(line: &str) -> bool {
+    let line = line
+        .trim_start_matches(['-', '*', ' '])
+        .to_ascii_lowercase();
+    !(line.starts_with("drop ")
+        || line.starts_with("remove ")
+        || ["revert", "regression", "not affected", "not vulnerable"]
+            .iter()
+            .any(|w| line.contains(w)))
+}
+
+/// Every CVE id in a changelog line.
+fn cves_in(line: &str) -> impl Iterator<Item = String> {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .map(|t| t.trim_matches('-'))
+        .filter(|t| is_cve_id(t))
+        .map(str::to_owned)
+}
+
+fn decompress(compressed: &[u8]) -> Result<Vec<u8>, UpdateinfoError> {
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(compressed)
+        .map_err(|e| UpdateinfoError::Zstd(e.to_string()))?;
+    let mut xml = Vec::new();
+    (&mut decoder)
+        .take(MAX_XML_BYTES as u64 + 1)
+        .read_to_end(&mut xml)
+        .map_err(|e| UpdateinfoError::Zstd(e.to_string()))?;
+    if xml.len() > MAX_XML_BYTES {
+        return Err(UpdateinfoError::TooLarge);
+    }
+    Ok(xml)
 }
 
 fn severity(s: &str) -> Severity {
@@ -337,14 +403,122 @@ impl Updateinfo {
     ///
     /// Fails on invalid zstd data, oversized output or malformed XML.
     pub fn parse_zst(compressed: &[u8]) -> Result<Self, UpdateinfoError> {
-        let mut decoder = ruzstd::decoding::StreamingDecoder::new(compressed)
-            .map_err(|e| UpdateinfoError::Zstd(e.to_string()))?;
-        let mut xml = Vec::new();
-        (&mut decoder)
-            .take(MAX_XML_BYTES as u64 + 1)
-            .read_to_end(&mut xml)
-            .map_err(|e| UpdateinfoError::Zstd(e.to_string()))?;
-        Self::parse(&xml)
+        Self::parse(&decompress(compressed)?)
+    }
+
+    /// Adds the fixes named by the changelogs of the packages in `wanted`, from
+    /// zstd-compressed `other.xml.zst`.
+    ///
+    /// # Errors
+    ///
+    /// Fails on invalid zstd data, oversized output or malformed XML.
+    pub fn add_changelog_zst(
+        &mut self,
+        compressed: &[u8],
+        wanted: &BTreeSet<&str>,
+    ) -> Result<(), UpdateinfoError> {
+        self.add_changelog(&decompress(compressed)?, wanted)
+    }
+
+    /// Like [`Self::add_changelog_zst`], from the decompressed `other.xml`.
+    ///
+    /// # Errors
+    ///
+    /// Fails on oversized or malformed input.
+    pub fn add_changelog(
+        &mut self,
+        xml: &[u8],
+        wanted: &BTreeSet<&str>,
+    ) -> Result<(), UpdateinfoError> {
+        if xml.len() > MAX_XML_BYTES {
+            return Err(UpdateinfoError::TooLarge);
+        }
+        let mut reader = Reader::from_reader(xml);
+        // The wanted package being read: name, epoch and the build listed.
+        let mut package: Option<(String, String, Option<RpmEvr>)> = None;
+        // The version a changelog entry was written for, and its text.
+        let mut entry: Option<(String, String)> = None;
+        let mut root = false;
+        loop {
+            let event = reader
+                .read_event()
+                .map_err(|e| UpdateinfoError::Xml(e.to_string()))?;
+            match event {
+                Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "otherdata" => {
+                    root = true;
+                }
+                Event::Start(e) if e.name().as_ref() == "package" => {
+                    package = attr(&e, "name")
+                        .filter(|n| wanted.contains(n.as_str()))
+                        .map(|n| (n, "0".to_owned(), None));
+                }
+                Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "version" => {
+                    if let (Some(p), Some(ver), Some(rel)) =
+                        (package.as_mut(), attr(&e, "ver"), attr(&e, "rel"))
+                    {
+                        p.1 = attr(&e, "epoch").unwrap_or_else(|| "0".into());
+                        let evr = format!("{}:{ver}-{rel}", p.1);
+                        p.2 = Some(evr.parse().unwrap_or_else(|never| match never {}));
+                    }
+                }
+                Event::Start(e) if package.is_some() && e.name().as_ref() == "changelog" => {
+                    entry = attr(&e, "author")
+                        .as_deref()
+                        .and_then(entry_version)
+                        .map(|v| (v.to_owned(), String::new()));
+                }
+                Event::Text(t) => {
+                    if let Some((_, text)) = entry.as_mut() {
+                        text.push_str(&t.xml_content(XmlVersion::Implicit1_0));
+                    }
+                }
+                // An escaped character never is part of a CVE id.
+                Event::GeneralRef(_) => {
+                    if let Some((_, text)) = entry.as_mut() {
+                        text.push(' ');
+                    }
+                }
+                Event::End(e) if e.name().as_ref() == "changelog" => {
+                    if let (Some((version, text)), Some((name, epoch, Some(build)))) =
+                        (entry.take(), package.as_ref())
+                    {
+                        self.entry(name, epoch, build, &version, &text);
+                    }
+                }
+                Event::End(e) if e.name().as_ref() == "package" => package = None,
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        // An empty or unrelated document must not read as "no fixes".
+        if !root {
+            return Err(UpdateinfoError::Xml("not an other.xml document".into()));
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self, name: &str, epoch: &str, build: &RpmEvr, version: &str, text: &str) {
+        let version = if version.contains(':') {
+            version.to_owned()
+        } else {
+            format!("{epoch}:{version}")
+        };
+        let written: RpmEvr = version.parse().unwrap_or_else(|never| match never {});
+        // The listed build has every entry, whatever a mistyped header says.
+        let fixed_in = written.min(build.clone());
+        for cve in text.lines().filter(|l| claims_fix(l)).flat_map(cves_in) {
+            let list = self.by_package.entry(name.to_owned()).or_default();
+            if list.iter().any(|f| f.cve == cve && f.fixed_in == fixed_in) {
+                continue;
+            }
+            list.push(FedoraFix {
+                cve,
+                package: name.to_owned(),
+                fixed_in: fixed_in.clone(),
+                severity: Severity::Unknown,
+                update: "changelog".to_owned(),
+            });
+        }
     }
 
     /// Number of (package, CVE, update) fix records.
@@ -366,16 +540,24 @@ impl Updateinfo {
     /// updateinfo says nothing about this CVE for these packages.
     #[must_use]
     pub fn status_for(&self, names: &[&str], cve: &str) -> Option<(DistroStatus, Severity)> {
-        names
-            .iter()
-            .filter_map(|n| self.by_package.get(*n))
-            .flatten()
-            .filter(|f| f.cve == cve)
+        let records = || {
+            names
+                .iter()
+                .filter_map(|n| self.by_package.get(*n))
+                .flatten()
+                .filter(|f| f.cve == cve)
+        };
+        records()
             .min_by(|a, b| a.fixed_in.cmp(&b.fixed_in))
             .map(|f| {
+                // A changelog has no severity: another record's is used.
+                let severity = match f.severity {
+                    Severity::Unknown => records().map(|r| r.severity).max(),
+                    s => Some(s),
+                };
                 (
                     DistroStatus::Fixed(Version::Rpm(f.fixed_in.clone())),
-                    f.severity,
+                    severity.unwrap_or(Severity::Unknown),
                 )
             })
     }
@@ -609,5 +791,104 @@ mod tests {
         let info = Updateinfo::parse_zst(&data).unwrap();
         assert!(info.len() > 100);
         assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+
+    const OTHER: &[u8] =
+        include_bytes!("../../../tests/fixtures/http/fedora-other/2026-12-28/other.xml");
+
+    fn with_changelog(xml: &[u8], wanted: &[&str]) -> Updateinfo {
+        let mut info = Updateinfo::default();
+        let wanted = wanted.iter().copied().collect();
+        info.add_changelog(xml, &wanted).unwrap();
+        info
+    }
+
+    #[test]
+    fn a_changelog_dates_the_fixes_of_replaced_updates() {
+        let info = with_changelog(OTHER, &["curl"]);
+        let (status, _) = info.status_for(&["curl"], "CVE-2026-8924").unwrap();
+        // The entry's own version, not the build listed (8.18.0-17.fc44).
+        assert_eq!(status, DistroStatus::Fixed(rpm("0:8.18.0-8")));
+        let verdict = |installed: &str| classify(&rpm(installed), &status);
+        assert!(matches!(
+            verdict("0:8.18.0-4.fc44"),
+            Verdict::Affected { .. }
+        ));
+        assert!(!matches!(
+            verdict("0:8.18.0-8.fc44"),
+            Verdict::Affected { .. }
+        ));
+    }
+
+    #[test]
+    fn only_the_wanted_packages_are_read() {
+        assert!(with_changelog(OTHER, &["openssl"]).is_empty());
+    }
+
+    #[test]
+    fn a_document_that_is_not_other_xml_is_refused() {
+        let mut info = Updateinfo::default();
+        assert!(info.add_changelog(b"<updates/>", &BTreeSet::new()).is_err());
+        assert!(
+            info.add_changelog(b"<otherdata/>", &BTreeSet::new())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_line_that_does_not_claim_a_fix_is_ignored() {
+        let xml = br#"<otherdata><package name="p" arch="x86_64"><version epoch="1" ver="2.0" rel="3.fc44"/>
+<changelog author="N &lt;n@example.org&gt; - 2.0-2">- Revert the fix for CVE-2026-0001
+- Fix a regression from CVE-2026-0002
+- Drop patch for CVE-2026-0003
+- Not affected by CVE-2026-0004
+- Fix &lt;x&gt; (CVE-2026-0005, CVE-2026-0006)</changelog>
+<changelog author="N &lt;n@example.org&gt; - 9.0-1">- CVE-2026-0007</changelog>
+<changelog author="N &lt;n@example.org&gt;">- CVE-2026-0008</changelog>
+</package></otherdata>"#;
+        let info = with_changelog(xml, &["p"]);
+        let found: Vec<(&str, String)> = info
+            .fixes_for("p")
+            .iter()
+            .map(|f| (f.cve.as_str(), f.fixed_in.to_string()))
+            .collect();
+        assert_eq!(found.len(), 3, "{found:?}");
+        // The package's epoch is taken, and a header ahead of the build listed
+        // does not make the build affected.
+        assert_eq!(found[0].0, "CVE-2026-0005");
+        assert_eq!(found[1].0, "CVE-2026-0006");
+        assert_eq!(found[2].0, "CVE-2026-0007");
+        let fixed = |cve| info.status_for(&["p"], cve).unwrap().0;
+        assert_eq!(fixed("CVE-2026-0005"), DistroStatus::Fixed(rpm("1:2.0-2")));
+        assert_eq!(
+            fixed("CVE-2026-0007"),
+            DistroStatus::Fixed(rpm("1:2.0-3.fc44"))
+        );
+    }
+
+    #[test]
+    fn a_changelog_fix_takes_the_severity_of_the_update() {
+        let mut info = info();
+        let fix = info.by_package.values().flatten().next().unwrap().clone();
+        let earlier = FedoraFix {
+            fixed_in: "0:0-1".parse().unwrap_or_else(|n| match n {}),
+            severity: Severity::Unknown,
+            ..fix.clone()
+        };
+        info.by_package.get_mut(&fix.package).unwrap().push(earlier);
+        let (status, severity) = info.status_for(&[&fix.package], &fix.cve).unwrap();
+        assert_eq!(status, DistroStatus::Fixed(rpm("0:0-1")));
+        assert_eq!(severity, fix.severity);
+    }
+
+    #[test]
+    fn repomd_names_the_changelogs_too() {
+        let repomd = format!(
+            r#"<repomd><data type="other"><checksum type="sha256">{0}</checksum><location href="repodata/a-other.xml.zst"/></data></repomd>"#,
+            "a".repeat(64)
+        );
+        let location = changelog_location(repomd.as_bytes()).unwrap();
+        assert_eq!(location.href, "repodata/a-other.xml.zst");
+        assert!(changelog_location(REPOMD).is_err());
     }
 }

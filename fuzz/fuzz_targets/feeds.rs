@@ -14,5 +14,7 @@ fuzz_target!(|data: &[u8]| {
     let _ = amivuln_sources::epss::EpssScores::parse(data);
     let _ = amivuln_sources::arch::ArchTracker::parse(data);
     let _ = amivuln_sources::fedora::Updateinfo::parse(data);
+    let wanted = std::collections::BTreeSet::from(["curl"]);
+    let _ = amivuln_sources::fedora::Updateinfo::default().add_changelog(data, &wanted);
     let _ = amivuln_sources::nvd::parse_response(data, "nginx");
 });

@@ -161,13 +161,11 @@ above so that it sees the final code. All of it is still open:
 
 Found while testing and not fixed yet.
 
-- **On Fedora, most fixed CVEs of a package with several updates are not
-  reported**, and the result reads complete: the `updateinfo` of the updates
-  repository lists only the last update of each package (`bench/README.md`,
-  2026-12-28).
 - **The modules of a Go binary and the crates of a Rust binary are not read**:
   the two parsers expect layouts that Go and cargo-auditable do not write, so
   the file is reported as unresolved.
+- On Fedora, a CVE fixed by an earlier update that no changelog entry names is
+  not reported (ADR-0044). The output says the result is a lower bound.
 - On Alpine, a CVE with no released fix is not reported, because Alpine's
   database does not list it. The output says so (`alpine-unfixed`, ADR-0043).
 - On Rocky Linux 10, a fix that neither OSV's copy of the advisories nor

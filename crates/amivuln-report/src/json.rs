@@ -894,6 +894,7 @@ mod tests {
         every![
             ArchTracker,
             FedoraUpdateinfo,
+            FedoraChangelog,
             Osv,
             Bodhi,
             Kev,

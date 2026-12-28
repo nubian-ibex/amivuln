@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<otherdata xmlns="http://linux.duke.edu/metadata/other" packages="1">
+<package pkgid="c6cb9dcecc878523112ef8320961fe556cd4bf97ab976b4e7c7103c5db45e29b" name="curl" arch="x86_64">
+  <version epoch="0" ver="8.18.0" rel="17.fc44" />
+  <changelog author="Jan Macku &lt;packager@example.org&gt; - 8.18.0-8" date="1785326400">- Fix trailing dot domain super cookie (CVE-2026-8924)
+- Fix SSH improper host validation (CVE-2026-9547)
+- Fix password leak with netrc and user in URL (CVE-2026-8926)
+- Fix cross-origin Digest auth state leak (CVE-2026-11856)
+- Fix cross-proxy Digest auth state leak (CVE-2026-7168)
+- Fix OCSP stapling bypass with Apple SecTrust (CVE-2026-7009)</changelog>
+  <changelog author="Jan Macku &lt;packager@example.org&gt; - 8.18.0-9" date="1787572800">- Fix QUIC zero-length UDP datagrams busy-loop (CVE-2026-11352)
+- Fix WS Auto-PONG memory exhaustion (CVE-2026-11586)
+- Fix proto-default skips SSH verification (CVE-2026-12064)
+- Fix wrong STARTTLS connection reuse (CVE-2026-8286)
+- Fix SASL double-free (CVE-2026-8925)
+- Fix env-set cross-proxy Digest auth state leak (CVE-2026-8927)
+- Fix sending old referer (CVE-2026-9546)
+- Fix exposing HTTP/3 early data (CVE-2026-9545)
+- Fix UAF after pause in socket callback (CVE-2026-9080)</changelog>
+  <changelog author="Jan Macku &lt;packager@example.org&gt; - 8.18.0-10" date="1788868800">- Fix HTTP/2 stream-dependency tree UAF (CVE-2026-10536)
+- Fix Native CA trust persist (CVE-2026-11564)
+- Fix stale proxy password leak (CVE-2026-9079)
+- Fix wrong reuse for different services (CVE-2026-8458)</changelog>
+  <changelog author="Jan Macku &lt;packager@example.org&gt; - 8.18.0-11" date="1790769600">- Fix HTTP/2 server push UAF (CVE-2026-18924)</changelog>
+  <changelog author="Jan Macku &lt;packager@example.org&gt; - 8.18.0-12" date="1791288000">- Fix secure cookie attribute bypass with tab (CVE-2026-80255)
+- Fix OpenSSL provider use-after-free (CVE-2026-80229)</changelog>
+  <changelog author="Jan Macku &lt;packager@example.org&gt; - 8.18.0-13" date="1791460800">- Fix Negotiate ambient user conn reuse (CVE-2026-19931)</changelog>
+  <changelog author="Jan Macku &lt;packager@example.org&gt; - 8.18.0-14" date="1791806400">- Fix incomplete mTLS config matching in conn reuse (CVE-2026-8932)
+- Fix OpenLDAP SASL authentication bypass (CVE-2026-13608)
+- Fix OpenSSL pinning bypass (CVE-2026-80230)</changelog>
+  <changelog author="Jan Macku &lt;packager@example.org&gt; - 8.18.0-15" date="1795780800">- ci: enable upstream ci on src-git
+- ci: setup packit
+- ci: setup source-git automation
+- multi: adjust the cleanup order in multi_done (CVE-2026-92392)</changelog>
+  <changelog author="Jan Macku &lt;packager@example.org&gt; - 8.18.0-16" date="1796385600">- ftplistparser: no more overwriting set.write_func (CVE-2026-92388)
+- ftplistparser: only use the list parser in CURLWC_MATCHING state (CVE-2026-92388)
+- setopt: make NULL `CURLOPT_AWS_SIGV4` disable aws-sigv4 auth (CVE-2026-86409)
+- cookie: ignore individual cookie errors when loading (CVE-2026-86412)
+- tftp: verify direction in a few places (CVE-2026-92389)
+- hsts: on load, only remove exact duplicates (CVE-2026-87862)
+- imap: APPEND CRLF fix (CVE-2026-87864)
+- mime: do curl_mime_free() non-recursively (CVE-2026-92391)
+- pingpong: add a max loop counter for Curl_pp_readresp (CVE-2026-92387)
+- hsts: cap max-age to two years (CVE-2026-87863)
+- cookie: accept slightly longer lines in cookie jars (CVE-2026-92386)
+- packit: drop signature source and use proper tag format and fix typo in copr names</changelog>
+  <changelog author="Jan Macku &lt;packager@example.org&gt; - 8.18.0-17" date="1796644800">- config2setopts: always set the security options for SCP/SFTP (CVE-2026-86410)
+- HTTP-CONNECT: do not react to 401 responses (CVE-2026-86414)
+- tool: buffer headers before remote filename selection (CVE-2026-92390)</changelog>
+</package>
+</otherdata>

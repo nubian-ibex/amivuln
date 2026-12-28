@@ -1,0 +1,6 @@
+{
+  "url": "https://dl.fedoraproject.org/pub/fedora/linux/updates/44/Everything/x86_64/repodata/56b679d3be801b57a780d45f61731e8929adea49cf8d7922419ca1f7437038b1-other.xml.zst",
+  "found_via": "repodata/repomd.xml of the same repository",
+  "recorded": "2026-12-28",
+  "note": "The one <package> element of curl (x86_64), unmodified but for e-mail addresses, wrapped in <otherdata>."
+}
