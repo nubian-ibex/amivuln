@@ -14,6 +14,7 @@
 //! The data is published by Red Hat under CC BY 4.0: what is redistributed from
 //! it must credit Red Hat and link to the original.
 
+use crate::parbz2;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufReader, Read};
 
@@ -406,6 +407,23 @@ impl UnpatchedIndex {
     pub fn parse_bz2(compressed: &[u8]) -> Result<Self, OvalError> {
         if compressed.len() > MAX_COMPRESSED_BYTES {
             return Err(OvalError::TooLarge);
+        }
+        let threads = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(parbz2::MAX_THREADS);
+        if threads > 1
+            && let Some(blocks) = parbz2::blocks(compressed)
+        {
+            // The file is hundreds of MB inside, and most of the time goes
+            // to decompressing it.
+            let parsed = std::thread::scope(|scope| {
+                let reader = parbz2::Parallel::start(scope, compressed, &blocks, threads);
+                Self::parse_xml(reader.take(MAX_EXPANDED_BYTES + 1))
+            });
+            // Whatever went wrong is told by reading it again in one piece.
+            if parsed.is_ok() {
+                return parsed;
+            }
         }
         let decoder = bzip2_rs::DecoderReader::new(compressed);
         Self::parse_xml(decoder.take(MAX_EXPANDED_BYTES + 1))

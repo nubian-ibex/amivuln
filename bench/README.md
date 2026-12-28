@@ -689,3 +689,26 @@ leave out 3.0.x for several OpenSSL CVEs, and nine real ones moved.
 
 On the whole images, 32 CVEs of Rocky Linux 9.3 and 65 of AlmaLinux 9.5 are
 now only unverified.
+
+## Result (2026-12-28, the first run)
+
+A scan with an empty cache, whole image, 1.12.0 against the change that
+decompresses Red Hat's OVAL file on several threads, fetches the independent
+sources at the same time and asks OSV for 32 records at once instead of 8.
+Static musl binaries, median of three alternating runs, `podman export`
+included. The findings, severities and source statuses were the same on all
+six images.
+
+| Image | 1.12.0 | after |
+| --- | --- | --- |
+| Debian 12.0 | 23.1 s | 11.5 s |
+| Rocky Linux 9.3 | 59.3 s | 39.2 s |
+| Ubuntu 24.04 | 25.5 s | 11.0 s |
+| Alpine 3.22 | 22.7 s | 17.1 s |
+| AlmaLinux 9.5 | 27.7 s | 13.9 s |
+| Fedora 44 | 8.6 s | 6.7 s |
+
+The OVAL file is 771 MB inside: reading it alone went from 13.7 s to 3.6 s on
+24 cores (eight are used). What is left on Rocky Linux is mostly its advisory
+service, which takes up to 28 s to write a file. These times depend on the
+network and on the servers of the day.

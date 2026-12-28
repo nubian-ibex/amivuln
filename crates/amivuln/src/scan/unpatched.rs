@@ -209,10 +209,12 @@ pub(super) async fn load_unpatched(
         }
         Err(e) => return fail(e.to_string(), cached),
     };
-    // Reading the XML takes seconds of CPU. Nothing else waits on this
-    // source, so it runs here rather than on a thread of its own.
-    let index = match UnpatchedIndex::parse_bz2(&body) {
-        Ok(i) => i,
+    // Reading the XML takes seconds of CPU: on a thread of its own, the
+    // other sources are fetched meanwhile.
+    let parsed = tokio::task::spawn_blocking(move || UnpatchedIndex::parse_bz2(&body)).await;
+    let index = match parsed {
+        Ok(Ok(i)) => i,
+        Ok(Err(e)) => return fail(e.to_string(), cached),
         Err(e) => return fail(e.to_string(), cached),
     };
     // A cache that cannot be written only costs the next run a re-read.

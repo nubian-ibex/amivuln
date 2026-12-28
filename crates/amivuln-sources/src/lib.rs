@@ -22,6 +22,7 @@ pub mod http;
 pub mod kev;
 pub mod nvd;
 pub mod osv;
+mod parbz2;
 pub mod redact;
 pub mod redhat;
 pub mod redhat_oval;

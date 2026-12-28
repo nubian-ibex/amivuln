@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use amivuln_core::{Version, apply_vex, sort_findings};
+use amivuln_core::{PackageRef, Version, apply_vex, sort_findings};
 use amivuln_sources::alpine::{Secdb, tracker_cves, upstream_repository, upstream_version};
 use amivuln_version::ApkVersion;
 use futures_util::StreamExt;
@@ -44,47 +44,46 @@ impl Health {
     }
 }
 
-fn origin(t: &TargetReport) -> String {
-    t.package
-        .source_name
-        .clone()
-        .unwrap_or_else(|| t.package.name.clone())
+/// What Alpine's data and the upstream records say of the Alpine packages,
+/// fetched while the distribution's advisories are.
+pub(super) struct Open {
+    secdbs: BTreeMap<u16, Secdb>,
+    candidates: BTreeMap<Asked, BTreeSet<String>>,
+    report: SourceReport,
 }
 
-/// Adds to each Alpine package the CVEs that apply to its version and that
-/// Alpine has not fixed, and the fixes of `secdb` OSV did not give. Alpine's
-/// own word wins: what `secdb` lists as fixed at or below the installed
-/// version, or as not affecting the package, is not added.
-pub(super) async fn add_open(
+fn asked_of(p: &PackageRef) -> Option<Asked> {
+    let Ecosystem::Alpine(release) = p.ecosystem else {
+        return None;
+    };
+    let origin = p.source_name.clone().unwrap_or_else(|| p.name.clone());
+    Some((release, origin, upstream_version(&p.version.to_string())))
+}
+
+pub(super) async fn fetch_open(
     f: &Fetcher<'_>,
     cfg: &Config,
-    reports: &mut [TargetReport],
-    vex: &[VexStatement],
-) -> Option<SourceReport> {
+    resolved: &[(String, PackageRef)],
+) -> Option<Open> {
     let source = &cfg.sources.alpine_unfixed;
-    let asked: BTreeSet<Asked> = reports
-        .iter()
-        .filter_map(|t| match t.package.ecosystem {
-            Ecosystem::Alpine(release) => Some((
-                release,
-                origin(t),
-                upstream_version(&t.package.version.to_string()),
-            )),
-            _ => None,
-        })
-        .collect();
+    let asked: BTreeSet<Asked> = resolved.iter().filter_map(|(_, p)| asked_of(p)).collect();
     if asked.is_empty() {
         return None;
     }
     if !source.enabled {
         let why =
             "disabled: a CVE with no released fix is not seen, so the result is a lower bound";
-        return Some(report_of(
+        let report = report_of(
             SourceId::AlpineUnfixed,
             false,
             SourceStatus::Skipped(why.to_owned()),
             Duration::ZERO,
-        ));
+        );
+        return Some(Open {
+            secdbs: BTreeMap::new(),
+            candidates: BTreeMap::new(),
+            report,
+        });
     }
     let mut health = Health::default();
     let secdbs = load_secdbs(f, source.url.as_deref(), &asked, &mut health).await;
@@ -115,25 +114,40 @@ pub(super) async fn add_open(
             }
         }
     }
-    for t in reports {
-        let Ecosystem::Alpine(release) = t.package.ecosystem else {
-            continue;
-        };
-        // Without its `secdb` a candidate cannot be told from a fixed one.
-        let Some(secdb) = secdbs.get(&release) else {
-            continue;
-        };
-        let origin = origin(t);
-        let version = upstream_version(&t.package.version.to_string());
-        let found = candidates.get(&(release, origin.clone(), version));
-        merge(t, secdb.of(&origin), found, vex);
-    }
-    Some(report_of(
+    let report = report_of(
         SourceId::AlpineUnfixed,
         source.required,
         health.status.unwrap_or(SourceStatus::Ok),
         health.age,
-    ))
+    );
+    Some(Open {
+        secdbs,
+        candidates,
+        report,
+    })
+}
+
+/// Adds to each Alpine package the CVEs that apply to its version and that
+/// Alpine has not fixed, and the fixes of `secdb` OSV did not give. Alpine's
+/// own word wins: what `secdb` lists as fixed at or below the installed
+/// version, or as not affecting the package, is not added.
+pub(super) fn add_open(
+    open: Option<Open>,
+    reports: &mut [TargetReport],
+    vex: &[VexStatement],
+) -> Option<SourceReport> {
+    let open = open?;
+    for t in reports {
+        let Some(key) = asked_of(&t.package) else {
+            continue;
+        };
+        // Without its `secdb` a candidate cannot be told from a fixed one.
+        let Some(secdb) = open.secdbs.get(&key.0) else {
+            continue;
+        };
+        merge(t, secdb.of(&key.1), open.candidates.get(&key), vex);
+    }
+    Some(open.report)
 }
 
 /// Adds what `secdb` and the candidates say of one package.

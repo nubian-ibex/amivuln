@@ -198,7 +198,8 @@ a flaw a RHEL rebase brought into the errata is unverified when the project's
 own CVE record says the installed version is not affected (ADR-0046). That
 gain is partly by construction, since the truth reads upstream's ranges too. A
 scan with a warm cache took 0.45 to 1.7 s (Grype 3.0 to 5.0 s, Trivy 0.16 to
-0.45 s); a first run with an empty cache took 19 to 58 s.
+0.45 s); a first run with an empty cache took 19 to 58 s, and 7 to 39 s
+after the work of the same day on it.
 
 ## Compared with the other scanners
 

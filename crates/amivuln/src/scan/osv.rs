@@ -28,6 +28,9 @@ const MAX_PAGES: usize = 100;
 
 /// Advisory documents fetched at the same time.
 pub(super) const ADVISORY_PARALLEL: usize = 8;
+/// Records fetched from OSV at the same time: it is one HTTP/2 connection to a
+/// service built for it, and a first run asks for hundreds.
+const OSV_PARALLEL: usize = 32;
 
 /// Fetches the advisories of every package, parsing each against the OSV
 /// ecosystem that package was asked in, and enforces the fetch limit.
@@ -262,7 +265,7 @@ pub(super) async fn fetch_advisories(
     let mut results: Vec<_> =
         futures_util::stream::iter(ids.iter().take(MAX_OSV_ADVISORIES).enumerate())
             .map(|(i, id)| async move { (i, fetch_advisory(f, base, osv_eco, id).await) })
-            .buffer_unordered(ADVISORY_PARALLEL)
+            .buffer_unordered(OSV_PARALLEL)
             .collect()
             .await;
     results.sort_by_key(|(i, _)| *i);
@@ -314,7 +317,7 @@ async fn rate_ubuntu_findings(
                 let record = fetch_ubuntu_record(f, base, &cve).await;
                 (cve, record)
             })
-            .buffer_unordered(ADVISORY_PARALLEL)
+            .buffer_unordered(OSV_PARALLEL)
             .collect()
             .await;
     // In CVE order, whatever order they arrived in.
@@ -396,7 +399,7 @@ pub(super) async fn rate_findings(
             let answer = fetch_record(f, base, &cve, &cve).await;
             (cve, answer)
         })
-        .buffer_unordered(ADVISORY_PARALLEL)
+        .buffer_unordered(OSV_PARALLEL)
         .collect()
         .await;
     let mut ratings = std::collections::BTreeMap::new();

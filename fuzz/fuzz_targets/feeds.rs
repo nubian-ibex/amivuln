@@ -20,5 +20,6 @@ fuzz_target!(|data: &[u8]| {
     let _ = amivuln_sources::alpine::tracker_cves(data, "1.2.3");
     let _ = amivuln_sources::osv::parse_query_cves(data);
     let _ = amivuln_sources::cna::states_affected(data, "openssl", "3.0.7");
+    let _ = amivuln_sources::redhat_oval::UnpatchedIndex::parse_bz2(data);
     let _ = amivuln_sources::nvd::parse_response(data, "nginx");
 });
