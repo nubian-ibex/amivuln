@@ -130,3 +130,24 @@ alpine-openssl	CVE-2026-54875	not-built	64-bit ARM and RISC-V only
 alpine-openssl	CVE-2026-31789	not-built	32-bit platforms only
 alma-openssl	CVE-2025-9231	not-built	64-bit ARM only
 ubuntu-glibc	CVE-2025-5702	not-built	PowerPC only
+fedora-curl	CVE-2026-124332	not-built	Windows or Schannel only
+fedora-curl	CVE-2026-124335	not-built	Windows or Schannel only
+fedora-curl	CVE-2026-82208	not-built	wolfSSL or wolfSSH backend only
+fedora-curl	CVE-2026-87866	not-built	wolfSSL or wolfSSH backend only
+fedora-curl	CVE-2026-115528	not-built	wolfSSL or wolfSSH backend only
+fedora-curl	CVE-2026-107928	not-built	GnuTLS build only
+fedora-curl	CVE-2026-111484	not-built	Apple SecTrust only
+fedora-curl	CVE-2026-111953	not-built	Apple SecTrust only
+fedora-curl	CVE-2026-87865	not-built	libssh2 backend only, the build uses libssh
+fedora-curl	CVE-2026-111482	not-built	libssh2 backend only, the build uses libssh
+fedora-curl	CVE-2026-124334	not-built	libssh2 backend only, the build uses libssh
+fedora-curl	CVE-2026-80231	not-built	Windows and macOS only
+alma-curl	CVE-2026-124334	not-built	SSH protocols not built (curl-minimal)
+rocky-curl	CVE-2026-124334	not-built	SSH protocols not built (curl-minimal)
+fedora-openssl	CVE-2026-31789	not-built	32-bit platforms only
+fedora-openssl	CVE-2026-54875	not-built	64-bit ARM and RISC-V only
+debian-glibc	CVE-2026-97399	not-built	POWER8 only
+rocky-glibc	CVE-2026-97399	not-built	POWER8 only
+alma-glibc	CVE-2026-97399	not-built	POWER8 only
+ubuntu-glibc	CVE-2026-97399	not-built	POWER8 only
+fedora-glibc	CVE-2026-97399	not-built	POWER8 only

@@ -254,7 +254,7 @@ CVE-2026-115528	not-built	wolfSSL or wolfSSH backend only
 CVE-2026-115529	out	upstream range
 CVE-2026-124332	not-built	Windows or Schannel only
 CVE-2026-124333	out	upstream range
-CVE-2026-124334	affected	upstream range, no patch named
+CVE-2026-124334	not-built	SSH protocols not built (curl-minimal)
 CVE-2026-124335	out	upstream range
 CVE-2026-125700	out	upstream range
 CVE-2026-125701	out	upstream range

@@ -1,4 +1,4 @@
-# fedora-glibc: glibc 2.43. Built by bench/truth/build.py.  Raw: no override applied.
+# fedora-glibc: glibc 2.43. Built by bench/truth/build.py.  Reviewed: overrides.tsv applied.
 # Columns: CVE, class, evidence.
 CVE-2023-4527	out	upstream range
 CVE-2023-4806	out	upstream range
@@ -42,7 +42,7 @@ CVE-2026-84243	affected	upstream range, no patch named
 CVE-2026-86805	affected	upstream range, no patch named
 CVE-2026-89092	affected	upstream range, no patch named
 CVE-2026-95818	affected	upstream range, no patch named
-CVE-2026-97399	affected	upstream range, no patch named
+CVE-2026-97399	not-built	POWER8 only
 CVE-2026-100290	affected	upstream range, no patch named
 CVE-2026-115819	affected	upstream range, no patch named
 CVE-2026-121757	affected	upstream range, no patch named

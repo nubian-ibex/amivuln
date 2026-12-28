@@ -180,6 +180,25 @@ A run on 2026-12-28 found two severe defects, both fixed since.
 
 The numbers and causes are in `bench/README.md`.
 
+## All eighteen targets
+
+Later the same day, after Alpine's open CVEs were added (ADR-0045), the
+targets of the three runs above were measured again (Debian, Rocky Linux,
+Ubuntu, Alpine, AlmaLinux and Fedora), with a truth reviewed again. True
+positives, false positives and false negatives:
+
+| Tool | True | False | Missed (of 695) | Without Fedora (of 543) |
+| --- | --- | --- | --- | --- |
+| amivuln | 613 | 156 | 82 | 525 / 155 / 18 |
+| Grype | 567 | 154 | 128 | 525 / 154 / 18 |
+| Trivy | 428 | 130 | 267 | 428 / 130 / 115 |
+
+Outside Fedora amivuln and Grype are even; the lead is Fedora alone. False
+positives are not fewer than Grype's: most come from the OpenSSL rebase of
+RHEL 9, which both report from the distribution's data. A scan with a warm cache took
+0.45 to 1.7 s (Grype 3.0 to 5.0 s, Trivy 0.16 to 0.45 s); a first run with an
+empty cache took 19 to 58 s.
+
 ## Compared with the other scanners
 
 The comparison of 2026-12-05 (`bench/README.md` in the repository) runs

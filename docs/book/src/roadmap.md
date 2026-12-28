@@ -143,8 +143,9 @@ above so that it sees the final code. All of it is still open:
   not share its source with the tools, and with cve-bin-tool measured. Done on
   2026-12-27 for curl, OpenSSL and glibc or musl on Debian, Rocky Linux,
   Ubuntu, Alpine and AlmaLinux images, with whole images compared for
-  agreement only (`bench/README.md`). Still open: a whole host, Fedora and
-  language ecosystems, and an audit of the source where the truth trusts
+  agreement only, and on 2026-12-28 with Fedora and without cve-bin-tool
+  (`bench/README.md`). Still open: a whole host, a truth for language
+  ecosystems, and an audit of the source where the truth trusts
   patch names and upstream ranges. OpenSCAP cannot evaluate Red Hat's CVE
   OVAL offline against a container rootfs (documented in the same file);
 - OpenSSF Scorecard of 8.5 or more (7.8 on 2026-11-25). Without a second
