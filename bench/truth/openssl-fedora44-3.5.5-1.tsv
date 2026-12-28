@@ -1,0 +1,318 @@
+# fedora-openssl: openssl 3.5.5. Built by bench/truth/build.py.  Raw: no override applied.
+# Columns: CVE, class, evidence.
+CVE-2002-0655	out	upstream range
+CVE-2002-0656	out	upstream range
+CVE-2002-0657	out	upstream range
+CVE-2002-0659	out	upstream range
+CVE-2002-1568	out	upstream range
+CVE-2003-0078	out	upstream range
+CVE-2003-0131	out	upstream range
+CVE-2003-0147	out	upstream range
+CVE-2003-0543	out	upstream range
+CVE-2003-0544	out	upstream range
+CVE-2003-0545	out	upstream range
+CVE-2003-0851	out	upstream range
+CVE-2004-0079	out	upstream range
+CVE-2004-0081	out	upstream range
+CVE-2004-0112	out	upstream range
+CVE-2004-0975	out	upstream range
+CVE-2005-2969	out	upstream range
+CVE-2006-2937	out	upstream range
+CVE-2006-2940	out	upstream range
+CVE-2006-3738	out	upstream range
+CVE-2006-4339	out	upstream range
+CVE-2006-4343	out	upstream range
+CVE-2007-4995	out	upstream range
+CVE-2007-5135	out	upstream range
+CVE-2007-5502	out	upstream range
+CVE-2008-0891	out	upstream range
+CVE-2008-1672	out	upstream range
+CVE-2008-5077	out	upstream range
+CVE-2009-0590	out	upstream range
+CVE-2009-0591	out	upstream range
+CVE-2009-0789	out	upstream range
+CVE-2009-1377	out	upstream range
+CVE-2009-1378	out	upstream range
+CVE-2009-1379	out	upstream range
+CVE-2009-1386	out	upstream range
+CVE-2009-1387	out	upstream range
+CVE-2009-3245	out	upstream range
+CVE-2009-3555	out	upstream range
+CVE-2009-4355	out	upstream range
+CVE-2010-0433	out	upstream range
+CVE-2010-0740	out	upstream range
+CVE-2010-0742	out	upstream range
+CVE-2010-1633	out	upstream range
+CVE-2010-3864	out	upstream range
+CVE-2010-4180	out	upstream range
+CVE-2010-4252	out	upstream range
+CVE-2010-5298	out	upstream range
+CVE-2011-0014	out	upstream range
+CVE-2011-3207	out	upstream range
+CVE-2011-3210	out	upstream range
+CVE-2011-4108	out	upstream range
+CVE-2011-4109	out	upstream range
+CVE-2011-4576	out	upstream range
+CVE-2011-4577	out	upstream range
+CVE-2011-4619	out	upstream range
+CVE-2012-0027	out	upstream range
+CVE-2012-0050	out	upstream range
+CVE-2012-0884	out	upstream range
+CVE-2012-2110	out	upstream range
+CVE-2012-2131	out	upstream range
+CVE-2012-2333	out	upstream range
+CVE-2012-2686	out	upstream range
+CVE-2013-0166	out	upstream range
+CVE-2013-0169	out	upstream range
+CVE-2013-4353	out	upstream range
+CVE-2013-6449	out	upstream range
+CVE-2013-6450	out	upstream range
+CVE-2014-0076	out	upstream range
+CVE-2014-0160	out	upstream range
+CVE-2014-0195	out	upstream range
+CVE-2014-0198	out	upstream range
+CVE-2014-0221	out	upstream range
+CVE-2014-0224	out	upstream range
+CVE-2014-3470	out	upstream range
+CVE-2014-3505	out	upstream range
+CVE-2014-3506	out	upstream range
+CVE-2014-3507	out	upstream range
+CVE-2014-3508	out	upstream range
+CVE-2014-3509	out	upstream range
+CVE-2014-3510	out	upstream range
+CVE-2014-3511	out	upstream range
+CVE-2014-3512	out	upstream range
+CVE-2014-3513	out	upstream range
+CVE-2014-3567	out	upstream range
+CVE-2014-3568	out	upstream range
+CVE-2014-3569	out	upstream range
+CVE-2014-3570	out	upstream range
+CVE-2014-3571	out	upstream range
+CVE-2014-3572	out	upstream range
+CVE-2014-5139	out	upstream range
+CVE-2014-8176	out	upstream range
+CVE-2014-8275	out	upstream range
+CVE-2015-0204	out	upstream range
+CVE-2015-0205	out	upstream range
+CVE-2015-0206	out	upstream range
+CVE-2015-0207	out	upstream range
+CVE-2015-0208	out	upstream range
+CVE-2015-0209	out	upstream range
+CVE-2015-0285	out	upstream range
+CVE-2015-0286	out	upstream range
+CVE-2015-0287	out	upstream range
+CVE-2015-0288	out	upstream range
+CVE-2015-0289	out	upstream range
+CVE-2015-0290	out	upstream range
+CVE-2015-0291	out	upstream range
+CVE-2015-0292	out	upstream range
+CVE-2015-0293	out	upstream range
+CVE-2015-1787	out	upstream range
+CVE-2015-1788	out	upstream range
+CVE-2015-1789	out	upstream range
+CVE-2015-1790	out	upstream range
+CVE-2015-1791	out	upstream range
+CVE-2015-1792	out	upstream range
+CVE-2015-1793	out	upstream range
+CVE-2015-1794	out	upstream range
+CVE-2015-3193	out	upstream range
+CVE-2015-3194	out	upstream range
+CVE-2015-3195	out	upstream range
+CVE-2015-3196	out	upstream range
+CVE-2015-3197	out	upstream range
+CVE-2016-0701	out	upstream range
+CVE-2016-0702	out	upstream range
+CVE-2016-0703	out	upstream range
+CVE-2016-0704	out	upstream range
+CVE-2016-0705	out	upstream range
+CVE-2016-0797	out	upstream range
+CVE-2016-0798	out	upstream range
+CVE-2016-0799	out	upstream range
+CVE-2016-0800	out	upstream range
+CVE-2016-2105	out	upstream range
+CVE-2016-2106	out	upstream range
+CVE-2016-2107	out	upstream range
+CVE-2016-2108	out	upstream range
+CVE-2016-2109	out	upstream range
+CVE-2016-2176	out	upstream range
+CVE-2016-2177	out	upstream range
+CVE-2016-2178	out	upstream range
+CVE-2016-2179	out	upstream range
+CVE-2016-2180	out	upstream range
+CVE-2016-2181	out	upstream range
+CVE-2016-2182	out	upstream range
+CVE-2016-2183	out	upstream range
+CVE-2016-6302	out	upstream range
+CVE-2016-6303	out	upstream range
+CVE-2016-6304	out	upstream range
+CVE-2016-6305	out	upstream range
+CVE-2016-6306	out	upstream range
+CVE-2016-6307	out	upstream range
+CVE-2016-6308	out	upstream range
+CVE-2016-6309	out	upstream range
+CVE-2016-7052	out	upstream range
+CVE-2016-7053	out	upstream range
+CVE-2016-7054	out	upstream range
+CVE-2016-7055	out	upstream range
+CVE-2017-3730	out	upstream range
+CVE-2017-3731	out	upstream range
+CVE-2017-3732	out	upstream range
+CVE-2017-3733	out	upstream range
+CVE-2017-3735	out	upstream range
+CVE-2017-3736	out	upstream range
+CVE-2017-3737	out	upstream range
+CVE-2017-3738	out	upstream range
+CVE-2018-0732	out	upstream range
+CVE-2018-0733	out	upstream range
+CVE-2018-0734	out	upstream range
+CVE-2018-0735	out	upstream range
+CVE-2018-0737	out	upstream range
+CVE-2018-0739	out	upstream range
+CVE-2018-5407	out	upstream range
+CVE-2019-1543	out	upstream range
+CVE-2019-1547	out	upstream range
+CVE-2019-1549	out	upstream range
+CVE-2019-1551	out	upstream range
+CVE-2019-1552	out	upstream range
+CVE-2019-1559	out	upstream range
+CVE-2019-1563	out	upstream range
+CVE-2020-1967	out	upstream range
+CVE-2020-1968	out	upstream range
+CVE-2020-1971	out	upstream range
+CVE-2021-3449	out	upstream range
+CVE-2021-3450	out	upstream range
+CVE-2021-3711	out	upstream range
+CVE-2021-3712	out	upstream range
+CVE-2021-4044	out	upstream range
+CVE-2021-4160	out	upstream range
+CVE-2021-23839	out	upstream range
+CVE-2021-23840	out	upstream range
+CVE-2021-23841	out	upstream range
+CVE-2022-0778	out	upstream range
+CVE-2022-1292	out	upstream range
+CVE-2022-1343	out	upstream range
+CVE-2022-1434	out	upstream range
+CVE-2022-1473	out	upstream range
+CVE-2022-2068	out	upstream range
+CVE-2022-2097	fixed	openssl.spec
+CVE-2022-2274	out	upstream range
+CVE-2022-3358	out	upstream range
+CVE-2022-3602	fixed	openssl.spec
+CVE-2022-3786	fixed	openssl.spec
+CVE-2022-3996	out	upstream range
+CVE-2022-4203	fixed	openssl.spec
+CVE-2022-4304	fixed	openssl.spec
+CVE-2022-4450	fixed	openssl.spec
+CVE-2023-0215	fixed	openssl.spec
+CVE-2023-0216	fixed	openssl.spec
+CVE-2023-0217	fixed	openssl.spec
+CVE-2023-0286	fixed	openssl.spec
+CVE-2023-0401	fixed	openssl.spec
+CVE-2023-0464	fixed	openssl.spec
+CVE-2023-0465	fixed	openssl.spec
+CVE-2023-0466	fixed	openssl.spec
+CVE-2023-1255	fixed	openssl.spec
+CVE-2023-2650	fixed	openssl.spec
+CVE-2023-2975	out	upstream range
+CVE-2023-3446	out	upstream range
+CVE-2023-3817	out	upstream range
+CVE-2023-4807	out	upstream range
+CVE-2023-5363	out	upstream range
+CVE-2023-5678	out	upstream range
+CVE-2023-6129	out	upstream range
+CVE-2023-6237	out	upstream range
+CVE-2024-0727	out	upstream range
+CVE-2024-2511	out	upstream range
+CVE-2024-4603	out	upstream range
+CVE-2024-4741	out	upstream range
+CVE-2024-5535	fixed	openssl.spec
+CVE-2024-6119	fixed	openssl.spec
+CVE-2024-9143	out	upstream range
+CVE-2024-12797	fixed	openssl.spec
+CVE-2024-13176	out	upstream range
+CVE-2025-4575	out	upstream range
+CVE-2025-9230	fixed	openssl.spec
+CVE-2025-9231	out	upstream range
+CVE-2025-9232	fixed	openssl.spec
+CVE-2025-11187	fixed	openssl.spec
+CVE-2025-15467	fixed	openssl.spec
+CVE-2025-15468	fixed	openssl.spec
+CVE-2025-15469	fixed	openssl.spec
+CVE-2025-66199	fixed	openssl.spec
+CVE-2025-68160	fixed	openssl.spec
+CVE-2025-69418	fixed	openssl.spec
+CVE-2025-69419	fixed	openssl.spec
+CVE-2025-69420	fixed	openssl.spec
+CVE-2025-69421	fixed	openssl.spec
+CVE-2026-2673	affected	upstream range, no patch named
+CVE-2026-7383	affected	upstream range, no patch named
+CVE-2026-9076	affected	upstream range, no patch named
+CVE-2026-14456	affected	upstream range, no patch named
+CVE-2026-14457	affected	upstream range, no patch named
+CVE-2026-18798	affected	upstream range, no patch named
+CVE-2026-22795	fixed	openssl.spec
+CVE-2026-22796	fixed	openssl.spec
+CVE-2026-28386	out	upstream range
+CVE-2026-28387	affected	upstream range, no patch named
+CVE-2026-28388	affected	upstream range, no patch named
+CVE-2026-28389	affected	upstream range, no patch named
+CVE-2026-28390	affected	upstream range, no patch named
+CVE-2026-31789	affected	upstream range, no patch named
+CVE-2026-31790	affected	upstream range, no patch named
+CVE-2026-34180	affected	upstream range, no patch named
+CVE-2026-34181	affected	upstream range, no patch named
+CVE-2026-34182	affected	upstream range, no patch named
+CVE-2026-34183	affected	upstream range, no patch named
+CVE-2026-35188	out	upstream range
+CVE-2026-35189	affected	upstream range, no patch named
+CVE-2026-35190	affected	upstream range, no patch named
+CVE-2026-35191	affected	upstream range, no patch named
+CVE-2026-42764	affected	upstream range, no patch named
+CVE-2026-42765	out	upstream range
+CVE-2026-42766	affected	upstream range, no patch named
+CVE-2026-42767	affected	upstream range, no patch named
+CVE-2026-42768	affected	upstream range, no patch named
+CVE-2026-42769	affected	upstream range, no patch named
+CVE-2026-42770	affected	upstream range, no patch named
+CVE-2026-42771	out	upstream range
+CVE-2026-42772	affected	upstream range, no patch named
+CVE-2026-45445	affected	upstream range, no patch named
+CVE-2026-45446	affected	upstream range, no patch named
+CVE-2026-45447	affected	upstream range, no patch named
+CVE-2026-54872	affected	upstream range, no patch named
+CVE-2026-54873	affected	upstream range, no patch named
+CVE-2026-54874	affected	upstream range, no patch named
+CVE-2026-54875	affected	upstream range, no patch named
+CVE-2026-54876	out	upstream range
+CVE-2026-63072	affected	upstream range, no patch named
+CVE-2026-63073	affected	upstream range, no patch named
+CVE-2026-63074	affected	upstream range, no patch named
+CVE-2026-63075	affected	upstream range, no patch named
+CVE-2026-63076	affected	upstream range, no patch named
+CVE-2026-72897	affected	upstream range, no patch named
+CVE-2026-75803	affected	upstream range, no patch named
+CVE-2026-75804	affected	upstream range, no patch named
+CVE-2026-75805	affected	upstream range, no patch named
+CVE-2026-75806	affected	upstream range, no patch named
+CVE-2026-77696	affected	upstream range, no patch named
+CVE-2026-84782	affected	upstream range, no patch named
+CVE-2026-84783	out	upstream range
+CVE-2026-84784	affected	upstream range, no patch named
+CVE-2026-84785	affected	upstream range, no patch named
+CVE-2026-84786	affected	upstream range, no patch named
+CVE-2026-88822	affected	upstream range, no patch named
+CVE-2026-88823	affected	upstream range, no patch named
+CVE-2026-95690	affected	upstream range, no patch named
+CVE-2026-95691	affected	upstream range, no patch named
+CVE-2026-95692	affected	upstream range, no patch named
+CVE-2026-107493	affected	upstream range, no patch named
+CVE-2026-107494	affected	upstream range, no patch named
+CVE-2026-107496	affected	upstream range, no patch named
+CVE-2026-120664	affected	upstream range, no patch named
+CVE-2026-120665	out	upstream range
+CVE-2026-120666	affected	upstream range, no patch named
+CVE-2026-120667	out	upstream range
+CVE-2026-121481	out	upstream range
+CVE-2026-121482	affected	upstream range, no patch named
+CVE-2026-123780	out	upstream range
+CVE-2026-124709	affected	upstream range, no patch named

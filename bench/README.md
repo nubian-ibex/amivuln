@@ -505,3 +505,60 @@ image, 42 to 295 s. Machine: Fedora 44, 24 cores.
 - Any package beyond the three per image, and any language ecosystem.
 - The truth trusts CVE names in patches and changelogs and upstream's version
   ranges; the source was not audited CVE by CVE.
+
+## Result (2026-12-28, Fedora, Go and Rust)
+
+Two severe amivuln defects came out of this run. Neither is fixed yet.
+
+### Fedora 44
+
+`registry.fedoraproject.org/fedora:44` with curl, OpenSSL and glibc taken back
+to the versions of the release (8.18.0-4, 3.5.5-1, 2.43-2), truth from
+`bench/truth/build.py` over the upstream advisories and the Fedora source
+packages, **raw** (no override file): it also counts code the build does not
+contain. amivuln 1.11.0, Grype 0.122.1. Trivy 0.77.0 has no Fedora
+vulnerability data and cve-bin-tool was not run.
+
+True positives of the positives, with no false positive in any row:
+
+| Target | positives | amivuln | Grype |
+| --- | --- | --- | --- |
+| curl | 74 | 3 | 40 |
+| OpenSSL | 60 | 0 | 1 |
+| glibc | 33 | 0 | 1 |
+
+**Cause.** The `updateinfo.xml` of Fedora's updates repository lists only the
+last update of each package. A CVE fixed by an update that a later one
+replaced is not in it, so amivuln does not report it and the result reads
+complete. On the day, curl had one entry there and more than ten stable
+security updates in Bodhi.
+
+**What Bodhi would add.** The CVEs of the positives named by the bug titles of
+every stable F44 update of the package: curl 44, OpenSSL 1, glibc 1. Counting
+the free text of the update notes too: 44, 16 and 21. Rebases and branch
+syncs that list no CVE stay invisible.
+
+On a whole up to date Fedora 44 host, amivuln reported 1 CVE and Grype 3
+Fedora advisories without a CVE id. With the data above, this says nothing
+about what either misses.
+
+### Go and Rust programs
+
+A static Go 1.24.0 program with old versions of `golang.org/x/net`,
+`golang-jwt/jwt` and `yaml.v3`, and a Rust program built with cargo-auditable
+0.7.0 with old `chrono`, `regex`, `smallvec` and `time`. No truth exists, so
+this is agreement only.
+
+| Program | amivuln | Grype | Trivy | govulncheck | cargo-audit |
+| --- | --- | --- | --- | --- | --- |
+| Go (flaws found, union 101) | none | 11 | 101 | 89 | not applicable |
+| Rust (advisories found, union 4) | none | 3 | 3 | not applicable | 4 |
+
+govulncheck found the vulnerable symbol in the binary for 10 of its 89.
+
+**Cause.** amivuln answers `unresolved` (exit 3) for both programs. Its Go
+parser expects a layout of the build information that Go does not write, and
+its Rust parser looks for a plain JSON marker where cargo-auditable writes
+zlib-compressed JSON. The tests passed on fixtures with the same wrong layouts.
+`pkg:golang` and `pkg:cargo` purls are refused too.
+

@@ -18,6 +18,11 @@ these two, the distribution's own data is the source of truth.
 
 ## Fedora specifics
 
+**Known gap:** the `updateinfo` of the updates repository lists only the last
+update of each package, so CVEs fixed by an earlier one are not reported
+(`bench/README.md`, 2026-12-28). Update the system, or check Bodhi, before
+reading a Fedora result as clean.
+
 `updateinfo` states which CVEs an update fixed. amivuln reports a CVE as
 affecting an installed package when Fedora has published a fix in a newer
 version. Only CVE ids that open a bugzilla bug title are trusted; ids that

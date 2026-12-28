@@ -165,6 +165,18 @@ targets of each were measured again against the same truth, which brings
 amivuln to 267 true, 98 false and 62 missed; Grype stays at 315, 97 and 14.
 Most of the misses that remain are the Alpine CVEs with no released fix.
 
+## Fedora, Go and Rust
+
+A run on 2026-12-28 found two severe defects, both still open.
+
+- **Fedora:** the `updateinfo` amivuln reads lists only the last update of
+  each package. On a Fedora 44 image taken back to the release's versions of
+  curl, it reported 3 of 74 CVEs (Grype: 40) and called the result complete.
+- **Go and Rust programs:** the modules and crates of a binary are not read.
+  amivuln answers `unresolved`.
+
+The numbers and causes are in `bench/README.md`.
+
 ## Compared with the other scanners
 
 The comparison of 2026-12-05 (`bench/README.md` in the repository) runs
