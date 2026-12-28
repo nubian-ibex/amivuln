@@ -38,6 +38,10 @@ pub fn explain(target: &TargetReport, finding: &Finding) -> Vec<String> {
             "explain.unverified",
             &[("package", &package), ("installed", &installed)],
         ),
+        Verdict::Informational => tr_args(
+            "explain.informational",
+            &[("package", &package), ("installed", &installed)],
+        ),
         Verdict::Patched => tr_args(
             "explain.patched",
             &[("package", &package), ("installed", &installed)],

@@ -522,6 +522,15 @@ struct RawAffected {
     ranges: Vec<RawRange>,
     #[serde(default)]
     ecosystem_specific: Option<RawEcosystemSpecific>,
+    #[serde(default)]
+    database_specific: Option<RawAffectedDatabase>,
+}
+
+/// Only `RustSec`'s `informational` word is read from it.
+#[derive(Debug, Deserialize)]
+struct RawAffectedDatabase {
+    #[serde(default)]
+    informational: Option<String>,
 }
 
 /// Only Debian's urgency is read from it.
@@ -573,6 +582,9 @@ pub struct OsvEntry {
     /// The severity comes from a CVSS 4 vector, which ranks behind every
     /// other rating of the same CVE.
     pub severity_from_cvss4: bool,
+    /// A notice that states no flaw (`RustSec` `unmaintained` or `notice`).
+    /// `unsound` is a flaw and is not one of these.
+    pub informational: bool,
 }
 
 /// Advisories grouped by CVE.
@@ -661,7 +673,20 @@ impl OsvData {
             .flatten();
         let severity_from_cvss4 = from_cvss4.is_some();
         let severity = severity.or(from_cvss4);
+        let mut listed = raw
+            .affected
+            .iter()
+            .filter(|a| a.package.as_ref().is_some_and(|p| p.ecosystem == ecosystem))
+            .peekable();
+        let informational = listed.peek().is_some()
+            && listed.all(|a| {
+                a.database_specific
+                    .as_ref()
+                    .and_then(|d| d.informational.as_deref())
+                    .is_some_and(|k| matches!(k, "unmaintained" | "notice"))
+            });
         Ok(Self::from_entries(vec![OsvEntry {
+            informational,
             advisory: lowest_fix.clone().unwrap_or_default(),
             cves,
             fixed: lowest_fix,
@@ -760,6 +785,14 @@ impl OsvData {
     pub fn rate(&mut self, cve: &str, severity: &str) {
         self.ratings.insert(cve.to_owned(), severity.to_owned());
     }
+    /// True when every record of the id is a notice and not a flaw.
+    #[must_use]
+    pub fn is_informational(&self, cve: &str) -> bool {
+        self.by_cve
+            .get(cve)
+            .is_some_and(|l| l.iter().all(|e| e.informational))
+    }
+
     /// The earliest fix published for a CVE, when any.
     #[must_use]
     pub fn fix_for(&self, cve: &str) -> Option<&str> {

@@ -308,6 +308,7 @@ mod terminal {
                     ),
                     Verdict::Patched => ("patched", String::new()),
                     Verdict::Unverified => ("unverified", String::new()),
+                    Verdict::Informational => ("notice", String::new()),
                     Verdict::NotAffected(_) => ("not affected", String::new()),
                 };
                 Row::new(vec![

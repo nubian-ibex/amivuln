@@ -23,6 +23,10 @@ Per CVE and per package the statements merge, most restrictive first:
    under its own id), or the fixed version cannot be compared with the
    installed version (an rpm fix against a deb install, for instance).
 
+A record that states no flaw, `RustSec`'s `unmaintained` and `notice`, is a
+**notice**: listed apart (`informational` in JSON), in no count, score or
+`--fail-on`. An `unsound` record is a flaw and stays a finding.
+
 Everything a source could not answer for is listed separately as `unverified`
 and never silently counted as affected. Enrichment (KEV, EPSS) never changes a
 verdict.
