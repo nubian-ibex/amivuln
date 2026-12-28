@@ -39,6 +39,8 @@ pub struct Env {
     pub xdg_data_home: Option<PathBuf>,
     /// Contents of `/etc/os-release`, when readable.
     pub os_release: Option<String>,
+    /// `/run/ostree-booted` exists: the system is updated as a whole image.
+    pub ostree_booted: bool,
     /// `NO_COLOR` is set and non-empty.
     pub no_color: bool,
     /// Standard output is a terminal.
@@ -70,6 +72,7 @@ impl Env {
             xdg_data_home: var("XDG_DATA_HOME")
                 .or_else(|| var("HOME").map(|h| h.join(".local").join("share"))),
             os_release,
+            ostree_booted: std::path::Path::new("/run/ostree-booted").exists(),
             no_color: std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
             stdout_is_tty: std::io::stdout().is_terminal(),
             now: jiff::Timestamp::now().as_second(),
@@ -945,6 +948,7 @@ pub(crate) fn check_with(
             color: s.color,
             hide_clean: mode.hide_clean,
             explain: cli.global.annotations.explain,
+            atomic_update: atomic_update(&cli.global, env),
         },
         out,
     ) {
@@ -1006,6 +1010,26 @@ fn exit_for(report: &RunReport, s: &Settings, unresolved: bool) -> ExitCode {
         conditions.push(Condition::Violation);
     }
     exit_code(&conditions)
+}
+
+/// The command that updates this host when its packages cannot be updated one
+/// by one. `None` for any input other than the host itself: a container or a
+/// list is not updated the way the machine that reads it is.
+pub(crate) fn atomic_update(g: &crate::cli::Global, env: &Env) -> Option<&'static str> {
+    if g.distro.is_some()
+        || g.packages_from.is_some()
+        || g.sbom.is_some()
+        || !g.container.is_empty()
+    {
+        return None;
+    }
+    let os_release = env.os_release.as_deref()?;
+    let id = os_release.lines().find_map(|l| l.strip_prefix("ID="))?;
+    match id.trim().trim_matches(['"', '\'']) {
+        "opensuse-microos" => Some("transactional-update dup"),
+        "fedora" if env.ostree_booted => Some("rpm-ostree upgrade"),
+        _ => None,
+    }
 }
 
 /// What a run could not see: a required source (exit 2) and, when
@@ -1100,6 +1124,42 @@ mod tests {
 
     /// A host that cannot be identified is only fatal when something is judged
     /// by it: containers name their own distribution.
+    #[test]
+    fn only_the_image_based_host_itself_gets_a_whole_system_update() {
+        let mut env = Env {
+            cwd: "/".into(),
+            home: None,
+            xdg_config_home: None,
+            xdg_cache_home: None,
+            xdg_data_home: None,
+            os_release: Some("ID=fedora\nVARIANT_ID=coreos\n".into()),
+            ostree_booted: true,
+            no_color: true,
+            stdout_is_tty: false,
+            now: 0,
+        };
+        let command = |args: &[&str], env: &Env| {
+            let args = ["amivuln"].iter().chain(args);
+            atomic_update(
+                &<Cli as clap::Parser>::try_parse_from(args).unwrap().global,
+                env,
+            )
+        };
+        assert_eq!(command(&["--all"], &env), Some("rpm-ostree upgrade"));
+        for other in [
+            &["--container", "x"][..],
+            &["--distro", "fedora:44"],
+            &["--packages-from", "list"],
+            &["--sbom", "bom.json"],
+        ] {
+            assert_eq!(command(other, &env), None, "{other:?}");
+        }
+        env.ostree_booted = false;
+        assert_eq!(command(&["--all"], &env), None);
+        env.os_release = Some("ID=\"opensuse-microos\"\n".into());
+        assert_eq!(command(&["--all"], &env), Some("transactional-update dup"));
+    }
+
     #[test]
     fn only_containers_alone_do_not_need_a_known_host() {
         let only = |args: &[&str]| {

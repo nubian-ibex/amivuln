@@ -21,6 +21,9 @@ pub struct RenderOptions {
     pub hide_clean: bool,
     /// Add a plain-language account under each finding of the detail output.
     pub explain: bool,
+    /// The command that updates the whole system, on a host whose packages
+    /// cannot be updated one by one.
+    pub atomic_update: Option<&'static str>,
 }
 
 fn paint(opts: RenderOptions, code: &str, text: &str) -> String {
@@ -66,7 +69,12 @@ pub fn ecosystem_label(e: Ecosystem) -> String {
 }
 
 /// The command a user would run to apply the fix. Suggested, never executed.
-fn update_hint(target: &TargetReport) -> String {
+fn update_hint(target: &TargetReport, atomic: Option<&str>) -> String {
+    if let (Some(command), Ecosystem::Fedora(_) | Ecosystem::Opensuse(_)) =
+        (atomic, target.package.ecosystem)
+    {
+        return command.to_owned();
+    }
     let name = sanitize_terminal(&target.package.name);
     match target.package.ecosystem {
         Ecosystem::Fedora(_) => format!("dnf upgrade {name}"),
@@ -152,7 +160,7 @@ fn write_counts(out: &mut dyn Write, opts: RenderOptions, s: &Summary) -> io::Re
     Ok(())
 }
 
-fn write_fix(out: &mut dyn Write, t: &TargetReport) -> io::Result<()> {
+fn write_fix(out: &mut dyn Write, opts: RenderOptions, t: &TargetReport) -> io::Result<()> {
     if let Some(v) = highest_fix(&t.findings) {
         writeln!(
             out,
@@ -161,7 +169,7 @@ fn write_fix(out: &mut dyn Write, t: &TargetReport) -> io::Result<()> {
                 "fix.fixed_in",
                 &[
                     ("version", &sanitize_terminal(&v.to_string())),
-                    ("hint", &update_hint(t)),
+                    ("hint", &update_hint(t, opts.atomic_update)),
                 ],
             )
         )?;
@@ -270,7 +278,7 @@ pub fn render_summary(r: &RunReport, opts: RenderOptions, out: &mut dyn Write) -
     {
         write_target_header(out, t)?;
         write_counts(out, opts, &Summary::of(&t.findings))?;
-        write_fix(out, t)?;
+        write_fix(out, opts, t)?;
         writeln!(out)?;
     }
     write_totals(out, r)?;
@@ -376,7 +384,7 @@ pub fn render_detail(r: &RunReport, opts: RenderOptions, out: &mut dyn Write) ->
     {
         write_target_header(out, t)?;
         write_counts(out, opts, &Summary::of(&t.findings))?;
-        write_fix(out, t)?;
+        write_fix(out, opts, t)?;
         let affected: Vec<&Finding> = t
             .findings
             .iter()
@@ -742,6 +750,26 @@ mod tests {
     use super::fixtures::report;
     use super::*;
 
+    #[test]
+    fn an_image_based_host_is_told_to_update_the_whole_system() {
+        let report = report(true);
+        let text = |atomic_update| {
+            let mut out = Vec::new();
+            let options = RenderOptions {
+                color: false,
+                hide_clean: false,
+                explain: false,
+                atomic_update,
+            };
+            render_summary(&report, options, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert!(text(None).contains("dnf upgrade nginx"));
+        let image = text(Some("rpm-ostree upgrade"));
+        assert!(image.contains("(rpm-ostree upgrade)"), "{image}");
+        assert!(!image.contains("dnf upgrade"), "{image}");
+    }
+
     /// A finding no data rates is not shown as a low one. The JSON `low` count
     /// keeps including it, with the number of them beside it.
     #[test]
@@ -804,6 +832,7 @@ mod tests {
                 color,
                 hide_clean: false,
                 explain: false,
+                atomic_update: None,
             },
             &mut buf,
         )
@@ -938,6 +967,7 @@ mod tests {
                 color: false,
                 hide_clean: true,
                 explain: false,
+                atomic_update: None,
             },
             &mut buf,
         )
