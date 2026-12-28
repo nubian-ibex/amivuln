@@ -72,7 +72,8 @@ pub fn parse_os_release(content: &str) -> Option<HostInfo> {
             let (major, minor) = vid.split_once('.')?;
             Ecosystem::Opensuse(major.parse::<u16>().ok()? * 100 + minor.parse::<u16>().ok()?)
         }
-        "opensuse-tumbleweed" => Ecosystem::Opensuse(0),
+        // MicroOS installs Tumbleweed's snapshots.
+        "opensuse-tumbleweed" | "opensuse-microos" => Ecosystem::Opensuse(0),
         // Gentoo is rolling: VERSION_ID, when present, is the profile.
         "gentoo" => Ecosystem::Gentoo,
         // Alpine writes 3.20.3; an edge or alpha image (3.23.0_alpha...) has no
@@ -202,6 +203,11 @@ mod tests {
         assert_eq!(
             parse_os_release("ID=gentoo\nNAME=Gentoo\n").map(|h| h.ecosystem),
             Some(Ecosystem::Gentoo)
+        );
+        let microos = "ID=\"opensuse-microos\"\nVERSION_ID=\"20261125\"\n";
+        assert_eq!(
+            parse_os_release(microos).map(|h| h.ecosystem),
+            Some(Ecosystem::Opensuse(0))
         );
     }
 
