@@ -1,5 +1,10 @@
 # False positive FAQ
 
+**amivuln reports an Alpine CVE with no fix that looks wrong.** Its
+`vendor_state` says it comes from upstream data: Alpine has not judged it, so a
+backport that `secdb` does not list still shows. Use `--vex` to record your own
+judgement.
+
 **amivuln reports a CVE my distribution already fixed.** Distribution status
 overrides version comparison, so this should not happen. Open a
 *false positive* issue with the output of `amivuln PACKAGE -f json` and the

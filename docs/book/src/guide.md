@@ -92,8 +92,8 @@ amivuln --all -f json > amivuln.json   # keep a machine-readable record
 
 To check a version for another distribution, for example a Fedora package in a
 Debian-based runner, pass `--distro fedora:44` or `--distro arch` together
-with `name@version`. Only the ecosystem, package name and version are sent over
-the network.
+with `name@version`. Nothing that identifies the host is sent over the network
+([what is](security.md)).
 
 ## Offline and caching
 

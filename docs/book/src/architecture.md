@@ -14,8 +14,8 @@ domain rules perform no I/O.
    information, `cargo-auditable`).
 3. **Distro data.** The distribution's own advisory data, fetched through a
    cache-aware HTTP client (`amivuln-sources`, `amivuln-cache`).
-4. **Matching.** The distribution status decides, never an upstream version
-   range. `Fixed(v)` with an installed version at or above `v` is patched; an
+4. **Matching.** The distribution status decides over upstream version ranges
+   (see Invariants for the two cases upstream data is read). `Fixed(v)` with an installed version at or above `v` is patched; an
    older one is affected and names the version that fixes it (`amivuln-core`).
 5. **Enrichment.** CISA KEV and FIRST EPSS.
 6. **Policy.** `--fail-on`, `--fail-on-epss`, `--strict`, and the exit code
@@ -45,7 +45,9 @@ promise at 1.0 or after: the contract is the command (see the support policy).
 
 ## Invariants
 
-- The distribution status overrides upstream version comparison.
+- The distribution status overrides upstream version comparison. Upstream data
+  adds the CVEs Alpine has not fixed (ADR-0045), and makes unverified what a
+  RHEL rebase brought into the errata (ADR-0046).
 - A finding without a distribution statement is *unverified*, listed apart,
   and never counted as affected.
 - A failed required source makes the result incomplete (exit code 2). Stale

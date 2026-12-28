@@ -34,8 +34,8 @@ result: complete
 - **Never degrade silently.** Every result lists the status of each source. A
   required source that failed makes the result *incomplete* (exit code 2), so
   an outage can never look like a clean scan.
-- **Nothing identifying leaves the host.** Only the ecosystem, package name and
-  version are sent. No telemetry.
+- **Nothing identifying leaves the host.** Package names, versions and ids of
+  CVEs and advisories are sent ([details](security.md)). No telemetry.
 - **The output is a contract.** JSON with a versioned
   [schema](json-schema.md).
 - **Verifiable releases.** Checksums, GitHub build attestations, a cosign

@@ -6,8 +6,8 @@ copy; the [User guide](guide.md) explains the options in depth and the
 
 Two things hold everywhere. Read `complete` and the `source` lines before you
 trust an empty result: exit code `2` means a required source was unavailable,
-which is not the same as clean. And only the ecosystem, package name and
-version leave the machine.
+which is not the same as clean. And nothing that identifies the machine leaves
+it ([what does](security.md)).
 
 ## On your laptop or workstation
 
