@@ -29,8 +29,9 @@ not visible in this data.
 
 `updateinfo` lists only the last update of each package, so the fixes of the
 ones it replaced are read from the `%changelog` of the same repository (source
-`fedora-changelog`, ADR-0044). Those findings have no severity unless an update
-rates the same CVE. A changelog keeps few entries and a rebase may name no CVE,
+`fedora-changelog`, ADR-0044). A changelog states no severity: the CVE's record in
+OSV rates it, by its CVSS vector (only the CVE id is sent), and with
+`--mitigations` Red Hat's rating, which Fedora's bugs carry, is used instead. A changelog keeps few entries and a rebase may name no CVE,
 so a Fedora result is a lower bound and says so (source `bodhi`, `skipped`).
 
 ## Red Hat Enterprise Linux

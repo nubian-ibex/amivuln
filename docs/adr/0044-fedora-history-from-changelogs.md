@@ -34,8 +34,11 @@ distro source is.
 - curl 40 of 74, OpenSSL 30 of 60, glibc 21 of 33, instead of 3, 0 and 0.
 - The result is still a lower bound and says so (source `bodhi`, `skipped`): a
   changelog keeps few entries and a rebase may name no CVE.
-- A changelog gives no severity, so these findings are unrated unless an update
-  rates the same CVE; a `--fail-on` severity does not count unrated findings.
+- A changelog gives no severity. The CVE's record in OSV rates it, sending only
+  the CVE id, as Ubuntu's records are read (about three in four had a vector).
+  With `[sources.mitigations]`, opt-in, Red Hat's rating in the document read
+  for the mitigation is used instead (almost all had one). Red Hat is not asked
+  by default for this.
 - A packager who names a CVE in an entry that does not fix it causes a false
   positive on older versions.
 - The JSON schema's source ids gain `fedora-changelog`: additive, in schema

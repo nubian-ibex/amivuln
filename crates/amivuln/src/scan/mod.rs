@@ -12,8 +12,8 @@ use amivuln_cache::{Cache, Policy as CachePolicy};
 use amivuln_core::VexStatement;
 use amivuln_core::i18n::{tr, tr_args};
 use amivuln_core::{
-    Ecosystem, ExitCode, Finding, PackageRef, SourceId, SourceReport, SourceStatus, TargetReport,
-    Unresolved, Verdict, sort_findings,
+    Ecosystem, ExitCode, Finding, PackageRef, Severity, SourceId, SourceReport, SourceStatus,
+    TargetReport, Unresolved, Verdict, sort_findings,
 };
 use amivuln_resolve::{
     ApkResolver, DpkgResolver, PackageResolver, PacmanResolver, PortageResolver, ResolveError,
@@ -351,15 +351,15 @@ fn build_reports(
         .collect()
 }
 
-/// The mitigations Red Hat publishes for the CVEs still open in `reports`,
-/// when they were asked for. Only an open CVE is worth one: a fixed one needs
+/// What Red Hat publishes about the CVEs still open in `reports`, when it was
+/// asked for. Only an open CVE is worth one: a fixed one needs
 /// none. The source's report is added to `sources`.
 async fn mitigations_for(
     fetcher: &Fetcher<'_>,
     cfg: &Config,
     reports: &[TargetReport],
     sources: &mut Vec<SourceReport>,
-) -> std::collections::BTreeMap<String, amivuln_core::Mitigation> {
+) -> std::collections::BTreeMap<String, (Option<amivuln_core::Mitigation>, Severity)> {
     if !cfg.sources.mitigations.enabled {
         return std::collections::BTreeMap::new();
     }
@@ -525,6 +525,47 @@ fn add_unfixed(
     combined
 }
 
+/// Rates what the distribution's data leaves unrated, joining the report of
+/// the source that was asked with an earlier one of it.
+async fn add_ratings(
+    fetcher: &Fetcher<'_>,
+    cfg: &Config,
+    reports: &mut [TargetReport],
+    sources: &mut Vec<SourceReport>,
+) {
+    let Some(rating) = osv::rate_fedora_findings(fetcher, cfg, reports).await else {
+        return;
+    };
+    match sources.iter_mut().find(|s| s.source == rating.source) {
+        Some(earlier) => *earlier = unpatched::merge_reports(earlier.clone(), rating),
+        None => sources.push(rating),
+    }
+}
+
+/// Adds KEV, EPSS and what Red Hat publishes to each finding, and sorts them.
+fn finish_findings(
+    reports: &mut [TargetReport],
+    kev: Option<&Kev>,
+    epss: Option<&EpssScores>,
+    stated: &std::collections::BTreeMap<String, (Option<amivuln_core::Mitigation>, Severity)>,
+) {
+    for t in reports {
+        enrich(&mut t.findings, kev, epss);
+        // A Fedora changelog names no severity; Red Hat rates the CVE for both.
+        let fedora = matches!(t.package.ecosystem, Ecosystem::Fedora(_));
+        for f in &mut t.findings {
+            let Some((mitigation, severity)) = stated.get(&f.id) else {
+                continue;
+            };
+            f.mitigation = mitigation.clone();
+            if fedora && f.severity == Severity::Unknown {
+                f.severity = *severity;
+            }
+        }
+        sort_findings(&mut t.findings);
+    }
+}
+
 async fn gather(
     fetcher: &Fetcher<'_>,
     cfg: &Config,
@@ -613,6 +654,7 @@ async fn gather(
     sources.extend(add_unfixed(unfixed, &mut reports, vex));
     sources.extend(alpine_lower_bound(&reports));
     sources.extend(fedora_lower_bound(&reports));
+    add_ratings(fetcher, cfg, &mut reports, &mut sources).await;
 
     // KEV and EPSS know CVE ids only; a language advisory without a CVE alias
     // keeps its own id and is not looked up there.
@@ -626,14 +668,8 @@ async fn gather(
 
     let (kev, epss, enrichment_reports) = load_enrichment(fetcher, cfg, &cves).await;
     sources.extend(enrichment_reports);
-    let mitigations = mitigations_for(fetcher, cfg, &reports, &mut sources).await;
-    for t in &mut reports {
-        enrich(&mut t.findings, kev.as_ref(), epss.as_ref());
-        for f in &mut t.findings {
-            f.mitigation = mitigations.get(&f.id).cloned();
-        }
-        sort_findings(&mut t.findings);
-    }
+    let stated = mitigations_for(fetcher, cfg, &reports, &mut sources).await;
+    finish_findings(&mut reports, kev.as_ref(), epss.as_ref(), &stated);
     Evaluated {
         targets: reports,
         sources,

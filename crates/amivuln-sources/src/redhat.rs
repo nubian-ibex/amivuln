@@ -8,7 +8,7 @@
 //! Red Hat's own products, so it is shown as Red Hat's statement, never as an
 //! instruction amivuln verified for the host.
 
-use amivuln_core::Mitigation;
+use amivuln_core::{Mitigation, Severity};
 use serde::Deserialize;
 
 use crate::is_cve_id;
@@ -33,6 +33,8 @@ pub enum RedHatError {
 struct Document {
     #[serde(default)]
     mitigation: Option<RawMitigation>,
+    #[serde(default)]
+    threat_severity: Option<String>,
 }
 
 /// The API writes `{"value": "...", "lang": "en:US"}`; older records a string.
@@ -79,6 +81,23 @@ fn says_there_is_none(text: &str) -> bool {
     ];
     let start = text.to_ascii_lowercase();
     OPENERS.iter().any(|o| start.starts_with(o))
+}
+
+/// Red Hat Product Security's rating in a CVE document, which is also what
+/// Fedora's security bugs carry. Unknown when it states none.
+#[must_use]
+pub fn parse_severity(bytes: &[u8]) -> Severity {
+    let rating = (bytes.len() <= MAX_BYTES)
+        .then(|| serde_json::from_slice::<Document>(bytes).ok())
+        .flatten()
+        .and_then(|d| d.threat_severity);
+    match rating.as_deref() {
+        Some("Critical") => Severity::Critical,
+        Some("Important") => Severity::High,
+        Some("Moderate") => Severity::Medium,
+        Some("Low") => Severity::Low,
+        _ => Severity::Unknown,
+    }
 }
 
 /// The mitigation a CVE document states, if any.
@@ -182,6 +201,15 @@ mod tests {
             parse_mitigation(&vec![b' '; MAX_BYTES + 1], "CVE-2024-6387"),
             Err(RedHatError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn the_rating_is_read_and_its_absence_stays_unknown() {
+        let doc = br#"{"threat_severity":"Important"}"#;
+        assert_eq!(parse_severity(doc), Severity::High);
+        for none in [&br#"{"name":"CVE-2022-0847"}"#[..], b"<html>"] {
+            assert_eq!(parse_severity(none), Severity::Unknown);
+        }
     }
 
     #[test]

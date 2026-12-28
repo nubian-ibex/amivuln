@@ -131,7 +131,8 @@ impl Sandbox {
             "[network]\nallow_insecure_http = true\n\
              [sources.distro]\nurl = \"{server_uri}{distro_url}\"\n\
              [sources.kev]\nurl = \"{server_uri}/kev.json\"\n\
-             [sources.epss]\nurl = \"{server_uri}/epss\"\n"
+             [sources.epss]\nurl = \"{server_uri}/epss\"\n\
+             [sources.osv]\nurl = \"{server_uri}/osv\"\n"
         );
         std::fs::write(dir.path().join("config.toml"), cfg).unwrap();
         Self { dir }
@@ -5489,6 +5490,14 @@ async fn fedora_fixes_of_replaced_updates_come_from_the_changelog() {
         }
         mount_fedora(&server).await;
         mount_enrichment(&server).await;
+        // The changelog states no severity: the CVE's record in OSV does.
+        Mock::given(method("GET"))
+            .and(path("/osv/v1/vulns/CVE-2026-8924"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"id":"CVE-2026-8924","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"}]}"#,
+            ))
+            .mount(&server)
+            .await;
         let sb = Sandbox::new(&server.uri(), "/updates");
         let out = run(
             sb.cmd(),
@@ -5498,6 +5507,8 @@ async fn fedora_fixes_of_replaced_updates_come_from_the_changelog() {
                 "fedora:99",
                 "-f",
                 "json",
+                "--fail-on",
+                "critical",
             ],
         )
         .await;
@@ -5514,6 +5525,13 @@ async fn fedora_fixes_of_replaced_updates_come_from_the_changelog() {
         assert_eq!(v.to_string().contains("CVE-2026-8924"), served, "{v}");
         assert_eq!(status, if served { "ok" } else { "failed" }, "{v}");
         assert_eq!(v["complete"], served, "{v}");
-        assert_eq!(out.status.code(), Some(if served { 0 } else { 2 }), "{v}");
+        // Rated, it violates the policy; without the changelog, incomplete.
+        assert_eq!(out.status.code(), Some(if served { 1 } else { 2 }), "{v}");
+        let rated = v["targets"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == "CVE-2026-8924" && x["severity"] == "critical");
+        assert_eq!(rated, served, "{v}");
     }
 }
