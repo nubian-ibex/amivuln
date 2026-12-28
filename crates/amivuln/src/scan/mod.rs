@@ -450,6 +450,23 @@ fn alpine_lower_bound(reports: &[TargetReport]) -> Option<SourceReport> {
     })
 }
 
+/// Fedora's `updateinfo` lists only the last update of each package, so a CVE
+/// fixed by a replaced update is not seen: said, like Alpine's gap.
+fn fedora_lower_bound(reports: &[TargetReport]) -> Option<SourceReport> {
+    let fedora = reports
+        .iter()
+        .any(|t| matches!(t.package.ecosystem, Ecosystem::Fedora(_)));
+    fedora.then(|| {
+        let why = "Fedora's updateinfo lists only the last update of each package, so a CVE fixed by an earlier one is not seen: the result is a lower bound";
+        report_of(
+            SourceId::Bodhi,
+            false,
+            SourceStatus::Skipped(why.to_owned()),
+            Duration::ZERO,
+        )
+    })
+}
+
 /// Red Hat's OVAL file of each release among the packages, whatever the host
 /// is. It is read before they are judged: it tells the stream of a module fix.
 async fn load_unfixed(
@@ -594,6 +611,7 @@ async fn gather(
     sources.extend(rebuild::add_fixes(fetcher, cfg, &mut reports, &unfixed, vex).await);
     sources.extend(add_unfixed(unfixed, &mut reports, vex));
     sources.extend(alpine_lower_bound(&reports));
+    sources.extend(fedora_lower_bound(&reports));
 
     // KEV and EPSS know CVE ids only; a language advisory without a CVE alias
     // keeps its own id and is not looked up there.
@@ -1377,11 +1395,19 @@ mod tests {
             ev.sources
         );
         assert_eq!(ev.known, ["CVE-2026-28356"]);
-        // Nothing of the host's release is needed, so it is not asked for.
-        let statuses: Vec<_> = ev.sources.iter().map(|s| (s.source, &s.status)).collect();
+        // Nothing of the host's release is needed, so it is not asked for. The
+        // result still says Fedora's data is a lower bound.
+        let statuses: Vec<_> = ev
+            .sources
+            .iter()
+            .map(|s| (s.source, s.status.label(), s.required))
+            .collect();
         assert_eq!(
             statuses,
-            [(SourceId::FedoraUpdateinfo, &SourceStatus::Ok)],
+            [
+                (SourceId::FedoraUpdateinfo, "ok", true),
+                (SourceId::Bodhi, "skipped", false),
+            ],
             "{statuses:?}"
         );
     }
