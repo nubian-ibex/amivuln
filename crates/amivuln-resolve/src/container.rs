@@ -380,7 +380,7 @@ fn ecosystem_from_os_release(os_release: &str) -> Option<Ecosystem> {
         // Gentoo is rolling; its VERSION_ID is the profile, not a release.
         ("gentoo", _) => Some(Ecosystem::Gentoo),
         ("opensuse-leap", Some(v)) => Some(Ecosystem::Opensuse(v)),
-        ("opensuse-tumbleweed", _) => Some(Ecosystem::Opensuse(0)),
+        ("opensuse-tumbleweed" | "opensuse-microos", _) => Some(Ecosystem::Opensuse(0)),
         _ => None,
     }
 }
@@ -581,6 +581,10 @@ mod tests {
         // Tumbleweed has a date for VERSION_ID and one rolling ecosystem.
         assert_eq!(
             ecosystem_from_os_release("ID=\"opensuse-tumbleweed\"\nVERSION_ID=\"20251107\"\n"),
+            Some(Ecosystem::Opensuse(0))
+        );
+        assert_eq!(
+            ecosystem_from_os_release("ID=\"opensuse-microos\"\nVERSION_ID=\"20261125\"\n"),
             Some(Ecosystem::Opensuse(0))
         );
         // Edge and alpha images have no OSV release.

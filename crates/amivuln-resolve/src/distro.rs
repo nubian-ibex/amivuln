@@ -63,7 +63,7 @@ const UBUNTU_CODENAMES: [(&str, u16); 26] = [
 
 /// The distribution names a value may start with. A name that begins another
 /// comes after it.
-const DISTRIBUTIONS: [&str; 22] = [
+const DISTRIBUTIONS: [&str; 23] = [
     "debian",
     "ubuntu",
     "alpine",
@@ -78,6 +78,7 @@ const DISTRIBUTIONS: [&str; 22] = [
     "centos-stream",
     "centos",
     "opensuse-tumbleweed",
+    "opensuse-microos",
     "opensuse-leap",
     "opensuse",
     "archlinux",
@@ -98,7 +99,7 @@ fn names(ecosystem: Ecosystem) -> &'static [&'static str] {
         Ecosystem::Rocky(_) => &["rocky", "rocky-linux", "rockylinux"],
         Ecosystem::Alma(_) => &["alma", "almalinux"],
         Ecosystem::Rhel(_) => &["rhel", "redhat"],
-        Ecosystem::Opensuse(0) => &["opensuse", "opensuse-tumbleweed"],
+        Ecosystem::Opensuse(0) => &["opensuse", "opensuse-tumbleweed", "opensuse-microos"],
         Ecosystem::Opensuse(_) => &["opensuse", "opensuse-leap"],
         Ecosystem::Arch => &["arch", "archlinux"],
         Ecosystem::Gentoo => &["gentoo"],
@@ -179,7 +180,8 @@ pub(crate) fn claim(value: &str, ecosystem: Ecosystem) -> Claim {
         }
         Ecosystem::Opensuse(0) => {
             let date = release.len() == 8 && release.bytes().all(|b| b.is_ascii_digit());
-            if name == Some("opensuse-tumbleweed") || release == "tumbleweed" || date {
+            let rolling = matches!(name, Some("opensuse-tumbleweed" | "opensuse-microos"));
+            if rolling || release == "tumbleweed" || date {
                 Claim::Same
             } else if numbers(release).is_some() {
                 Claim::Other
