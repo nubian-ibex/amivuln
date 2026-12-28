@@ -2922,6 +2922,8 @@ async fn unowned_binaries_are_judged_by_their_embedded_go_and_rust_dependencies(
         osv_batch("github.com/pkg/errors", None),
         osv_batch("\"time\"", Some("RUSTSEC-2020-0071")),
         osv_batch("\"serde\"", None),
+        osv_batch("\"stdlib\"", None),
+        osv_batch("\"libc\"", None),
     ] {
         Mock::given(method("POST"))
             .and(path("/osv/v1/querybatch"))
